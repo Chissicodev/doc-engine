@@ -1,137 +1,253 @@
 package mz.co.bni.document.config;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-
-import mz.co.bni.document.Main;
 import org.apache.fop.apps.FOUserAgent;
 import org.apache.fop.apps.FopFactory;
 import org.apache.fop.apps.FopFactoryBuilder;
 import org.docx4j.Docx4J;
-import org.docx4j.XmlUtils;
 import org.docx4j.convert.out.FOSettings;
 import org.docx4j.convert.out.fo.renderers.FORendererApacheFOP;
-import org.docx4j.fonts.BestMatchingMapper;
+import org.docx4j.fonts.IdentityMapper;
 import org.docx4j.fonts.Mapper;
 import org.docx4j.fonts.PhysicalFont;
 import org.docx4j.fonts.PhysicalFonts;
-import org.docx4j.jaxb.Context;
-import org.docx4j.model.fields.FieldUpdater;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.io.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Serviço de conversão de documentos DOCX para PDF utilizando XSL-FO e Apache FOP.
+ * Preserva as fontes originais do documento, incluindo fontes embutidas.
+ */
 public class ConvertOutPDFviaXSLFO {
 
-	protected static String inputfilepath;
-	protected static String outputfilepath;
+    private static final Logger logger = LoggerFactory.getLogger(ConvertOutPDFviaXSLFO.class);
 
-	static {
-		inputfilepath = null;
-		saveFO = true;
-	}
+    // Fontes comuns que devem ser registradas
+    private static final List<String> COMMON_FONTS = Arrays.asList(
+            "Arial", "Arial Unicode MS", "Calibri", "Cambria", "Candara",
+            "Consolas", "Constantia", "Corbel", "Courier New", "Georgia",
+            "Impact", "Lucida Console", "Lucida Sans Unicode", "Microsoft Sans Serif",
+            "Palatino Linotype", "Segoe UI", "Tahoma", "Times New Roman",
+            "Trebuchet MS", "Verdana", "Symbol", "Webdings", "Wingdings"
+    );
 
-	static boolean saveFO;
+    private final boolean saveIntermediateFO;
+    private final String fontRegex;
 
-	private static InputStream abrirTemplate(String caminho) {
-		InputStream tpl = Main.class.getResourceAsStream(caminho);
-		if (tpl == null) {
-			throw new IllegalStateException("Template não encontrado: " + caminho);
-		}
-		return tpl;
-	}
+    /**
+     * Construtor padrão com configurações otimizadas para preservação de fontes.
+     */
+    public ConvertOutPDFviaXSLFO() {
+        this(false, null);
+    }
 
-	public static void main(String[] args) throws Exception {
+    /**
+     * Construtor com configurações personalizáveis.
+     *
+     * @param saveIntermediateFO se true, salva o arquivo FO intermediário para debugging
+     * @param fontRegex regex para filtrar fontes disponíveis (null usa todas as fontes)
+     */
+    public ConvertOutPDFviaXSLFO(boolean saveIntermediateFO, String fontRegex) {
+        this.saveIntermediateFO = saveIntermediateFO;
+        this.fontRegex = fontRegex != null ? fontRegex : ".*";
+    }
 
-		try {
-			getInputFilePath(args);
-			getOutputFilePath(args);
-		}
-		catch (IllegalArgumentException e) {
-			System.err.println(e.getMessage());
-			return;
-		}
+    /**
+     * Converte um arquivo DOCX para PDF, preservando as fontes.
+     *
+     * @param inputPath  caminho do arquivo DOCX de entrada
+     * @param outputPath caminho do arquivo PDF de saída
+     * @throws IOException se ocorrer erro na leitura/escrita de arquivos
+     * @throws Exception   se ocorrer erro na conversão
+     */
+    public void convertDocxToPdf(Path inputPath, Path outputPath) throws Exception {
+        validateInputFile(inputPath);
+        logger.info("Iniciando conversão de {} para {}", inputPath, outputPath);
 
-		String regex = ".*(calibri|camb|cour|arial|times|comic|georgia|impact|LSANS|pala|tahoma|trebuc|verdana|symbol|webdings|wingding).*";
-		PhysicalFonts.setRegex(regex);
+        // Configurar fontes disponíveis
+        setupFonts();
 
-		WordprocessingMLPackage wordMLPackage;
-		if (inputfilepath == null) {
-			System.out.println("No input path passed, creating dummy document");
-			wordMLPackage = WordprocessingMLPackage.createPackage();
-		}
-		else {
-			Path inputPath = Paths.get(inputfilepath);
-			if (!Files.exists(inputPath)) {
-				throw new IllegalArgumentException("Input DOCX not found: " + inputfilepath);
-			}
-			System.out.println("Loading file from " + inputfilepath);
-			try (FileInputStream fis = new FileInputStream(inputPath.toFile())) {
-				wordMLPackage = WordprocessingMLPackage.load(fis);
-			}
-		}
+        // Carregar pacote DOCX
+        try (FileInputStream fis = new FileInputStream(inputPath.toFile())) {
+            WordprocessingMLPackage wordMLPackage = WordprocessingMLPackage.load(fis);
+            
+            try {
+                processAndConvert(wordMLPackage, outputPath, inputPath);
+            } finally {
+                // Limpar arquivos temporários de fontes embutidas
+                cleanupEmbeddedFonts(wordMLPackage);
+            }
+        }
 
-		FieldUpdater updater = null;
+        logger.info("Conversão concluída com sucesso: {}", outputPath);
+    }
 
-		Mapper fontMapper = new BestMatchingMapper();
-		wordMLPackage.setFontMapper(fontMapper);
+    /**
+     * Converte um InputStream DOCX para PDF.
+     *
+     * @param inputStream InputStream contendo o DOCX
+     * @param outputPath  caminho do arquivo PDF de saída
+     * @throws Exception se ocorrer erro na conversão
+     */
+    public void convertDocxToPdf(InputStream inputStream, Path outputPath) throws Exception {
+        logger.info("Iniciando conversão de InputStream para {}", outputPath);
 
-		PhysicalFont font = PhysicalFonts.get("Arial Unicode MS");
+        setupFonts();
 
-		FOSettings foSettings = new FOSettings(wordMLPackage);
-		System.out.println(XmlUtils.marshaltoString(foSettings.getFopConfig(), Context.getFopConfigContext()));
+        WordprocessingMLPackage wordMLPackage = WordprocessingMLPackage.load(inputStream);
+        
+        try {
+            processAndConvert(wordMLPackage, outputPath, null);
+        } finally {
+            cleanupEmbeddedFonts(wordMLPackage);
+        }
 
-		if (saveFO && inputfilepath != null) {
-			foSettings.setFoDumpFile(new File(inputfilepath + ".fo"));
-		}
+        logger.info("Conversão concluída com sucesso: {}", outputPath);
+    }
 
-		FopFactoryBuilder fopFactoryBuilder = FORendererApacheFOP.getFopFactoryBuilder(foSettings);
-		FopFactory fopFactory = fopFactoryBuilder.build();
+    /**
+     * Valida se o arquivo de entrada existe.
+     */
+    private void validateInputFile(Path inputPath) {
+        if (!Files.exists(inputPath)) {
+            throw new IllegalArgumentException("Arquivo DOCX não encontrado: " + inputPath);
+        }
+        if (!Files.isRegularFile(inputPath)) {
+            throw new IllegalArgumentException("O caminho não é um arquivo válido: " + inputPath);
+        }
+    }
 
-		FOUserAgent foUserAgent = FORendererApacheFOP.getFOUserAgent(foSettings, fopFactory);
-		foUserAgent.setTitle("my title");
+    /**
+     * Configura as fontes disponíveis para o docx4j.
+     */
+    private void setupFonts() {
+        logger.debug("Configurando fontes com regex: {}", fontRegex);
+        PhysicalFonts.setRegex(fontRegex);
+        
+        // Registrar fontes do sistema
+        try {
+            PhysicalFonts.discoverCollectorFonts();
+            logger.debug("Fontes do sistema descobertas com sucesso");
+        } catch (Exception e) {
+            logger.warn("Erro ao descobrir fontes do sistema: {}", e.getMessage());
+        }
 
-		try {
-//			OutputStream os = Files.newOutputStream(Paths.get(outputfilepath));
-			ByteArrayOutputStream out = new ByteArrayOutputStream();
+        // Logar fontes disponíveis para debugging
+        if (logger.isDebugEnabled()) {
+            logger.debug("Fontes físicas disponíveis: {}", PhysicalFonts.getPhysicalFonts().keySet().size());
+            for (String fontName : COMMON_FONTS) {
+                PhysicalFont font = PhysicalFonts.get(fontName);
+                if (font != null) {
+                    logger.debug("Fonte encontrada: {} ({})", font.getName(), font.getFontFile());
+                }
+            }
+        }
+    }
 
-			Docx4J.toFO(foSettings, out, Docx4J.FLAG_EXPORT_PREFER_XSL);
-		}
-		catch (Exception ex) {
-			throw new RuntimeException("PDF conversion failed. This is often caused by a broken embedded image (especially PNG). "
-					+ "Try re-saving/replacing the PNG images in the DOCX, then run again.", ex);
-		}
+    /**
+     * Processa e converte o pacote WordprocessingML para PDF.
+     */
+    private void processAndConvert(WordprocessingMLPackage wordMLPackage, Path outputPath, Path inputPath) throws Exception {
+        // Configurar mapeamento de fontes - IdentityMapper preserva as fontes originais
+        Mapper fontMapper = new IdentityMapper();
+        wordMLPackage.setFontMapper(fontMapper);
+        logger.debug("Mapper de fontes configurado: IdentityMapper");
 
-		System.out.println("Saved: " + outputfilepath);
+        // Configurar FO (Formatting Objects)
+        FOSettings foSettings = Docx4J.createFOSettings();
+        foSettings.setWordMLPackage(wordMLPackage);
 
-		if (wordMLPackage.getMainDocumentPart().getFontTablePart() != null) {
-			wordMLPackage.getMainDocumentPart().getFontTablePart().deleteEmbeddedFontTempFiles();
-		}
+        // Salvar arquivo FO intermediário se configurado
+        if (saveIntermediateFO && inputPath != null) {
+            Path foPath = Paths.get(inputPath.toString() + ".fo");
+            foSettings.setFoDumpFile(foPath.toFile());
+            logger.debug("Arquivo FO será salvo em: {}", foPath);
+        }
 
-		updater = null;
-		foSettings = null;
-		wordMLPackage = null;
-	}
+        // Configurar fábrica FOP com suporte a fontes
+        FopFactoryBuilder fopFactoryBuilder = FORendererApacheFOP.getFopFactoryBuilder(foSettings);
+        
+        // Habilitar acesso a arquivos locais para fontes
+        fopFactoryBuilder.setAccessExternalResources(true);
+        fopFactoryBuilder.setAccessExternalFunctions(true);
+        
+        FopFactory fopFactory = fopFactoryBuilder.build();
 
-	protected static void getInputFilePath(String[] args) throws IllegalArgumentException {
-		if (args != null && args.length > 0) {
-			inputfilepath = args[0];
-		}
-		else {
-			inputfilepath = "cenario_b_extracto.docx";
-		}
-	}
+        // Configurar User Agent
+        FOUserAgent foUserAgent = FORendererApacheFOP.getFOUserAgent(foSettings, fopFactory);
+        foUserAgent.setTitle("Documento Convertido");
+        foUserAgent.setProducer("docx4j + Apache FOP");
 
-	protected static void getOutputFilePath(String[] args) throws IllegalArgumentException {
-		if (args != null && args.length > 1) {
-			outputfilepath = args[1];
-		}
-		else {
-			outputfilepath = "OUT_FontContent.pdf";
-		}
-	}
+        // Realizar conversão
+        try (OutputStream os = Files.newOutputStream(outputPath)) {
+            Docx4J.toFO(foSettings, os, Docx4J.FLAG_EXPORT_PREFER_XSL);
+        } catch (Exception ex) {
+            logger.error("Erro na conversão para PDF. Causa comum: imagens PNG corrompidas no DOCX.", ex);
+            throw new RuntimeException(
+                "Falha na conversão para PDF. Verifique se há imagens corrompidas no documento DOCX.", 
+                ex
+            );
+        }
+    }
+
+    /**
+     * Limpa arquivos temporários de fontes embutidas.
+     */
+    private void cleanupEmbeddedFonts(WordprocessingMLPackage wordMLPackage) {
+        try {
+            if (wordMLPackage.getMainDocumentPart() != null &&
+                wordMLPackage.getMainDocumentPart().getFontTablePart() != null) {
+                wordMLPackage.getMainDocumentPart().getFontTablePart().deleteEmbeddedFontTempFiles();
+                logger.debug("Arquivos temporários de fontes limpos com sucesso");
+            }
+        } catch (Exception e) {
+            logger.warn("Erro ao limpar arquivos temporários de fontes: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Método principal para execução via linha de comando.
+     * Uso: java ConvertOutPDFviaXSLFO [caminho_entrada.docx] [caminho_saida.pdf]
+     */
+    public static void main(String[] args) {
+        try {
+            String inputPath = getInputFilePath(args);
+            String outputPath = getOutputFilePath(args);
+
+            ConvertOutPDFviaXSLFO converter = new ConvertOutPDFviaXSLFO(true, null);
+            converter.convertDocxToPdf(Paths.get(inputPath), Paths.get(outputPath));
+
+            System.out.println("PDF gerado com sucesso: " + outputPath);
+
+        } catch (IllegalArgumentException e) {
+            System.err.println("Erro: " + e.getMessage());
+            System.err.println("Uso: java ConvertOutPDFviaXSLFO [entrada.docx] [saida.pdf]");
+            System.exit(1);
+        } catch (Exception e) {
+            System.err.println("Erro fatal na conversão: " + e.getMessage());
+            e.printStackTrace();
+            System.exit(1);
+        }
+    }
+
+    private static String getInputFilePath(String[] args) {
+        if (args != null && args.length > 0 && args[0] != null && !args[0].isEmpty()) {
+            return args[0];
+        }
+        return "cenario_b_extracto.docx";
+    }
+
+    private static String getOutputFilePath(String[] args) {
+        if (args != null && args.length > 1 && args[1] != null && !args[1].isEmpty()) {
+            return args[1];
+        }
+        return "OUT_FontContent.pdf";
+    }
 }
