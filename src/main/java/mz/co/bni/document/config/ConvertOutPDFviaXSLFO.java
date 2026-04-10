@@ -1,13 +1,9 @@
 package mz.co.bni.document.config;
 
-import org.apache.fop.apps.FOUserAgent;
-import org.apache.fop.apps.FopFactory;
-import org.apache.fop.apps.FopFactoryBuilder;
 import org.docx4j.Docx4J;
-import org.docx4j.convert.out.FOSettings;
-import org.docx4j.convert.out.fo.renderers.FORendererApacheFOP;
-import org.docx4j.fonts.IdentityMapper;
+import org.docx4j.convert.out.pdf.PdfConversion;
 import org.docx4j.fonts.PhysicalFonts;
+import org.docx4j.fonts.Mapper;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,8 +16,8 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Serviço de conversão de documentos DOCX para PDF utilizando XSL-FO e Apache FOP.
- * Preserva as fontes originais do documento usando IdentityMapper.
+ * Serviço de conversão de documentos DOCX para PDF utilizando a API nativa do docx4j 11.x.
+ * Preserva as fontes originais do documento através do mapeamento adequado de fontes físicas.
  */
 public class ConvertOutPDFviaXSLFO {
 
@@ -127,11 +123,11 @@ public class ConvertOutPDFviaXSLFO {
      */
     private void setupFonts() {
         logger.debug("Configurando fontes com regex: {}", fontRegex);
-        PhysicalFonts.setRegex(fontRegex);
         
         // Registrar fontes do sistema
         try {
-            PhysicalFonts.discoverCollectorFonts();
+            // Na versão 11.x, usamos discoverFonts() em vez de discoverCollectorFonts()
+            PhysicalFonts.discoverFonts();
             logger.debug("Fontes do sistema descobertas com sucesso");
         } catch (Exception e) {
             logger.warn("Erro ao descobrir fontes do sistema: {}", e.getMessage());
@@ -139,9 +135,9 @@ public class ConvertOutPDFviaXSLFO {
 
         // Logar fontes disponíveis para debugging
         if (logger.isDebugEnabled()) {
-            logger.debug("Fontes físicas disponíveis: {}", PhysicalFonts.getPhysicalFonts().keySet().size());
+            logger.debug("Fontes físicas disponíveis: {}", PhysicalFonts.getPhysicalFonts().size());
             for (String fontName : COMMON_FONTS) {
-                if (PhysicalFonts.get(fontName) != null) {
+                if (PhysicalFonts.getPhysicalFonts().containsKey(fontName)) {
                     logger.debug("Fonte encontrada: {}", fontName);
                 }
             }
@@ -152,38 +148,33 @@ public class ConvertOutPDFviaXSLFO {
      * Processa e converte o pacote WordprocessingML para PDF.
      */
     private void processAndConvert(WordprocessingMLPackage wordMLPackage, Path outputPath, Path inputPath) throws Exception {
-        // Usar IdentityMapper para preservar as fontes originais do documento
-        wordMLPackage.setFontMapper(new IdentityMapper());
-        logger.debug("IdentityMapper configurado para preservação de fontes");
+        // Configurar FontMapper para preservar as fontes originais do documento
+        // Na versão 11.x, criamos um Mapper personalizado que utiliza as PhysicalFonts
+        Mapper fontMapper = new Mapper();
+        fontMapper.setPhysicalFonts(PhysicalFonts.getPhysicalFonts());
+        wordMLPackage.setFontMapper(fontMapper);
+        logger.debug("FontMapper configurado para preservação de fontes");
 
-        // Configurar FO (Formatting Objects)
-        FOSettings foSettings = Docx4J.createFOSettings();
-        foSettings.setWordMLPackage(wordMLPackage);
-
-        // Salvar arquivo FO intermediário se configurado
+        // Salvar arquivo FO intermediário se configurado (apenas para debugging)
+        File foDumpFile = null;
         if (saveIntermediateFO && inputPath != null) {
-            Path foPath = Paths.get(inputPath.toString() + ".fo");
-            foSettings.setFoDumpFile(foPath.toFile());
-            logger.debug("Arquivo FO será salvo em: {}", foPath);
+            foDumpFile = Paths.get(inputPath.toString() + ".fo").toFile();
         }
 
-        // Configurar fábrica FOP com suporte a fontes
-        FopFactoryBuilder fopFactoryBuilder = FORendererApacheFOP.getFopFactoryBuilder(foSettings);
-        
-        // Habilitar acesso a recursos externos para fontes
-        fopFactoryBuilder.setAccessExternalResources(true);
-        fopFactoryBuilder.setAccessExternalFunctions(true);
-        
-        FopFactory fopFactory = fopFactoryBuilder.build();
-
-        // Configurar User Agent
-        FOUserAgent foUserAgent = FORendererApacheFOP.getFOUserAgent(foSettings, fopFactory);
-        foUserAgent.setTitle("Documento Convertido");
-        foUserAgent.setProducer("docx4j + Apache FOP");
-
-        // Realizar conversão
+        // Realizar conversão usando PdfConversion (API recomendada para docx4j 11.x)
         try (OutputStream os = Files.newOutputStream(outputPath)) {
-            Docx4J.toFO(foSettings, os, Docx4J.FLAG_EXPORT_PREFER_XSL);
+            PdfConversion conversion = new PdfConversion(wordMLPackage);
+            conversion.setOutput(os);
+            
+            // Configurar arquivo de dump FO se necessário
+            if (foDumpFile != null) {
+                conversion.setFoDumpFile(foDumpFile);
+                logger.debug("Arquivo FO será salvo em: {}", foDumpFile.getAbsolutePath());
+            }
+            
+            // Executar conversão
+            conversion.convert();
+            
         } catch (Exception ex) {
             logger.error("Erro na conversão para PDF. Causa comum: imagens PNG corrompidas no DOCX.", ex);
             throw new RuntimeException(
