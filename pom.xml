@@ -31,20 +31,6 @@
             <version>11.5.12</version>
         </dependency>
 
-        <!-- Suporte avançado a fontes TrueType/OpenType -->
-        <dependency>
-            <groupId>org.docx4j</groupId>
-            <artifactId>docx4j-font-ApacheFontBox</artifactId>
-            <version>11.5.12</version>
-        </dependency>
-
-        <!-- Apache FontBox para manipulação de fontes -->
-        <dependency>
-            <groupId>org.apache.pdfbox</groupId>
-            <artifactId>fontbox</artifactId>
-            <version>2.0.29</version>
-        </dependency>
-
         <!-- ── Logging ───────────────────────────────────────────────────── -->
         <dependency>
             <groupId>org.slf4j</groupId>

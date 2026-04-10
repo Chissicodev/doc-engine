@@ -1,39 +1,21 @@
 ```
-# Compiled and build artifacts
-*.class
-*.o
-*.obj
-*.out
-build/
-target/
-
 # Dependencies
-.gradle/
-lib/
-vendor/
+target/
+.m2/
 
 # Logs and temp files
 *.log
 *.tmp
-*.swp
-
-# Editors
-.vscode/
-.idea/
 
 # Environment
 .env
 .env.local
 *.env.*
 
-# Coverage reports
-coverage/
-htmlcov/
-.coverage
+# Editors
+.vscode/
+.idea/
 
-# Package manager caches
-node_modules/
-__pycache__/
-.mypy_cache/
-.pytest_cache/
+# Original rules preserved
+*.log
 ```
