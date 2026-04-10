@@ -6,8 +6,7 @@ import org.apache.fop.apps.FopFactoryBuilder;
 import org.docx4j.Docx4J;
 import org.docx4j.convert.out.FOSettings;
 import org.docx4j.convert.out.fo.renderers.FORendererApacheFOP;
-import org.docx4j.fonts.FontMapper;
-import org.docx4j.fonts.PhysicalFont;
+import org.docx4j.fonts.IdentityMapper;
 import org.docx4j.fonts.PhysicalFonts;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.slf4j.Logger;
@@ -18,19 +17,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Serviço de conversão de documentos DOCX para PDF utilizando XSL-FO e Apache FOP.
- * Preserva as fontes originais do documento, incluindo fontes embutidas.
+ * Preserva as fontes originais do documento usando IdentityMapper.
  */
 public class ConvertOutPDFviaXSLFO {
 
     private static final Logger logger = LoggerFactory.getLogger(ConvertOutPDFviaXSLFO.class);
 
-    // Fontes comuns que devem ser registradas
+    // Fontes comuns para logging de diagnóstico
     private static final List<String> COMMON_FONTS = Arrays.asList(
             "Arial", "Arial Unicode MS", "Calibri", "Cambria", "Candara",
             "Consolas", "Constantia", "Corbel", "Courier New", "Georgia",
@@ -144,9 +141,8 @@ public class ConvertOutPDFviaXSLFO {
         if (logger.isDebugEnabled()) {
             logger.debug("Fontes físicas disponíveis: {}", PhysicalFonts.getPhysicalFonts().keySet().size());
             for (String fontName : COMMON_FONTS) {
-                PhysicalFont font = PhysicalFonts.get(fontName);
-                if (font != null) {
-                    logger.debug("Fonte encontrada: {} ({})", font.getName(), font.getFontFile());
+                if (PhysicalFonts.get(fontName) != null) {
+                    logger.debug("Fonte encontrada: {}", fontName);
                 }
             }
         }
@@ -156,10 +152,9 @@ public class ConvertOutPDFviaXSLFO {
      * Processa e converte o pacote WordprocessingML para PDF.
      */
     private void processAndConvert(WordprocessingMLPackage wordMLPackage, Path outputPath, Path inputPath) throws Exception {
-        // Configurar mapeamento de fontes - usa mapeamento identidade para preservar fontes originais
-        FontMapper fontMapper = createIdentityFontMapper();
-        wordMLPackage.setFontMapper(fontMapper);
-        logger.debug("Mapper de fontes configurado: IdentityMapper (mapeamento direto)");
+        // Usar IdentityMapper para preservar as fontes originais do documento
+        wordMLPackage.setFontMapper(new IdentityMapper());
+        logger.debug("IdentityMapper configurado para preservação de fontes");
 
         // Configurar FO (Formatting Objects)
         FOSettings foSettings = Docx4J.createFOSettings();
@@ -175,7 +170,7 @@ public class ConvertOutPDFviaXSLFO {
         // Configurar fábrica FOP com suporte a fontes
         FopFactoryBuilder fopFactoryBuilder = FORendererApacheFOP.getFopFactoryBuilder(foSettings);
         
-        // Habilitar acesso a arquivos locais para fontes
+        // Habilitar acesso a recursos externos para fontes
         fopFactoryBuilder.setAccessExternalResources(true);
         fopFactoryBuilder.setAccessExternalFunctions(true);
         
@@ -196,38 +191,6 @@ public class ConvertOutPDFviaXSLFO {
                 ex
             );
         }
-    }
-
-    /**
-     * Cria um FontMapper que preserva as fontes originais do documento.
-     * Implementa o comportamento do IdentityMapper mapeando cada fonte para si mesma.
-     * 
-     * @return FontMapper configurado para preservar fontes originais
-     */
-    private FontMapper createIdentityFontMapper() {
-        return new FontMapper() {
-            @Override
-            public String getFontName(String fontFamily, String fontWeight, String fontStyle) {
-                // Retorna o próprio nome da família de fontes, preservando-a
-                return fontFamily;
-            }
-
-            @Override
-            public Map<String, PhysicalFont> getFontMap() {
-                // Retorna todas as fontes físicas disponíveis
-                Map<String, PhysicalFont> fontMap = new HashMap<>();
-                for (PhysicalFont font : PhysicalFonts.getPhysicalFonts().values()) {
-                    fontMap.put(font.getName(), font);
-                }
-                return fontMap;
-            }
-
-            @Override
-            public PhysicalFont get(String fontFamily) {
-                // Retorna a fonte física correspondente ao nome da família
-                return PhysicalFonts.get(fontFamily);
-            }
-        };
     }
 
     /**
