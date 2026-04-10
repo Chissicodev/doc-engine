@@ -1,20 +1,12 @@
 ```
-# Compiled and build artifacts
-*.class
-target/
-
 # Dependencies
-.mypy_cache/
-.pytest_cache/
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
+target/
+.m2/
+.gradle/
 
 # Logs and temp files
 *.log
 *.tmp
-*.swp
 
 # Environment
 .env
@@ -24,11 +16,6 @@ __pycache__/
 # Editors
 .vscode/
 .idea/
-
-# Coverage reports
-coverage/
-htmlcov/
-.coverage
 
 # OS generated files
 .DS_Store

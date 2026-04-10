@@ -22,20 +22,20 @@
         <dependency>
             <groupId>org.docx4j</groupId>
             <artifactId>docx4j-JAXB-ReferenceImpl</artifactId>
-            <version>11.4.11</version>
+            <version>11.5.12</version>
         </dependency>
 
         <dependency>
             <groupId>org.docx4j</groupId>
             <artifactId>docx4j-export-fo</artifactId>
-            <version>11.4.11</version>
+            <version>11.5.12</version>
         </dependency>
 
         <!-- Suporte avançado a fontes TrueType/OpenType -->
         <dependency>
             <groupId>org.docx4j</groupId>
             <artifactId>docx4j-font-ApacheFontBox</artifactId>
-            <version>11.4.11</version>
+            <version>11.5.12</version>
         </dependency>
 
         <!-- Apache FontBox para manipulação de fontes -->
