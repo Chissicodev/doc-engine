@@ -1,4 +1,4 @@
-package mz.co.bni.document.util;
+package mz.co.bni.document.config;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;

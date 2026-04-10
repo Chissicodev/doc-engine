@@ -1,30 +1,71 @@
-# BNI Document Engine — Projecto de Teste
+# BNI Document Engine
 
-Projecto standalone (sem Spring) para testar a geração de documentos DOCX/PDF
-a partir de templates Word com campos estáticos, tabelas variáveis e rodapé.
+Motor genérico de geração de documentos DOCX/PDF a partir de templates Word
+com campos estáticos, tabelas variáveis, imagens e encriptação de templates.
 
 ---
 
-## Estrutura
+## Estrutura do Projecto
 
 ```
 doc-engine-test/
 ├── pom.xml
 ├── README.md
-└── src/main/
-    ├── java/mz/co/bni/document/
-    │   ├── Main.java                        ← Ponto de entrada
-    │   ├── model/
-    │   │   └── ExtractoDocumento.java       ← Modelo de dados
-    │   ├── engine/
-    │   │   ├── DocxTemplateProcessor.java   ← Motor de templates (genérico)
-    │   │   └── LibreOfficeConverter.java    ← Conversor DOCX→PDF
-    │   └── service/
-    │       └── ExtractoService.java         ← Orquestração + mapeamento
-    └── resources/
-        └── templates/
-            └── extracto_template_bni.docx   ← Template Word
+└── src/
+    ├── main/
+    │   ├── java/mz/co/bni/document/
+    │   │   ├── api/                          ← API pública (opcional)
+    │   │   ├── config/                       ← Configuração e utilitários
+    │   │   │   ├── DocumentEngineConfig.java ← Configuração centralizada
+    │   │   │   ├── TemplateEncriptador.java  ← CLI para encriptar templates
+    │   │   │   └── ConvertOutPDFviaXSLFO.java← Alternativa PDF via Apache FOP
+    │   │   ├── engine/                       ← Motor principal
+    │   │   │   ├── DocumentoEngine.java      ← Engine genérico (API unificada)
+    │   │   │   ├── DocumentoRequest.java     ← Contentor de dados
+    │   │   │   ├── DocxTemplateProcessor.java← Processamento DOCX
+    │   │   │   ├── ImageReplacer.java        ← Substituição de imagens
+    │   │   │   ├── LibreOfficeConverter.java ← Conversor DOCX→PDF
+    │   │   │   └── TemplateCrypto.java       ← Encriptação AES-256-GCM
+    │   │   ├── model/                        ← Modelos de domínio
+    │   │   │   └── ExtractoDocumento.java    ← Exemplo: Extracto bancário
+    │   │   ├── service/                      ← Serviços de aplicação
+    │   │   │   └── ExtractoService.java      ← Serviço de extractos
+    │   │   ├── Main.java                     ← Demonstração
+    │   │   └── TabelaDocumento.java          ← Helper para tabelas
+    │   └── resources/
+    │       ├── templates/                    ← Templates DOCX/DOCX.enc
+    │       └── images/                       ← Imagens (logos, assinaturas)
+    └── test/
+        └── java/mz/co/bni/document/
+            ├── DocumentoEngineTest.java      ← Testes do engine
+            └── config/
+                └── DocumentEngineConfigTest.java ← Testes de configuração
 ```
+
+---
+
+## Funcionalidades
+
+### 1. Processamento de Templates DOCX
+- Substituição de campos estáticos: `${nomeCliente}` → valor
+- Tabelas dinâmicas: `${movimento.data}`, `${movimento.descricao}`
+- Substituição de imagens por altText: `IMAGE_LOGO_BANCO`
+- Fusão automática de runs fragmentados pelo Word
+
+### 2. Encriptação de Templates
+- AES-256-GCM para proteger templates sensíveis
+- Templates encriptados (.docx.enc) ilegíveis fora da aplicação
+- Desencriptação em memória — nunca toca o disco
+
+### 3. Conversão PDF
+- Integração com LibreOffice (instalado ou portable)
+- Timeout configurável
+- Directórios temporários isolados por conversão
+
+### 4. Configuração Flexível
+- Via variáveis de ambiente
+- Via builder programático
+- Suporte a múltiplos ambientes (dev, prod)
 
 ---
 
