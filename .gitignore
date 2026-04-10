@@ -1,18 +1,15 @@
 ```
 # Compiled and build artifacts
 *.class
-*.o
-*.obj
-*.out
-build/
 target/
 
 # Dependencies
 .mypy_cache/
 .pytest_cache/
-.coverage
-coverage/
-htmlcov/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
 
 # Logs and temp files
 *.log
@@ -28,7 +25,12 @@ htmlcov/
 .vscode/
 .idea/
 
-# System files
+# Coverage reports
+coverage/
+htmlcov/
+.coverage
+
+# OS generated files
 .DS_Store
 Thumbs.db
 ```

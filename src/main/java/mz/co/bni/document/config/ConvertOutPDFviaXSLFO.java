@@ -6,8 +6,7 @@ import org.apache.fop.apps.FopFactoryBuilder;
 import org.docx4j.Docx4J;
 import org.docx4j.convert.out.FOSettings;
 import org.docx4j.convert.out.fo.renderers.FORendererApacheFOP;
-import org.docx4j.fonts.IdentityMapper;
-import org.docx4j.fonts.Mapper;
+import org.docx4j.fonts.FontMapper;
 import org.docx4j.fonts.PhysicalFont;
 import org.docx4j.fonts.PhysicalFonts;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
@@ -19,7 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Serviço de conversão de documentos DOCX para PDF utilizando XSL-FO e Apache FOP.
@@ -155,10 +156,10 @@ public class ConvertOutPDFviaXSLFO {
      * Processa e converte o pacote WordprocessingML para PDF.
      */
     private void processAndConvert(WordprocessingMLPackage wordMLPackage, Path outputPath, Path inputPath) throws Exception {
-        // Configurar mapeamento de fontes - IdentityMapper preserva as fontes originais
-        Mapper fontMapper = new IdentityMapper();
+        // Configurar mapeamento de fontes - usa mapeamento identidade para preservar fontes originais
+        FontMapper fontMapper = createIdentityFontMapper();
         wordMLPackage.setFontMapper(fontMapper);
-        logger.debug("Mapper de fontes configurado: IdentityMapper");
+        logger.debug("Mapper de fontes configurado: IdentityMapper (mapeamento direto)");
 
         // Configurar FO (Formatting Objects)
         FOSettings foSettings = Docx4J.createFOSettings();
@@ -195,6 +196,38 @@ public class ConvertOutPDFviaXSLFO {
                 ex
             );
         }
+    }
+
+    /**
+     * Cria um FontMapper que preserva as fontes originais do documento.
+     * Implementa o comportamento do IdentityMapper mapeando cada fonte para si mesma.
+     * 
+     * @return FontMapper configurado para preservar fontes originais
+     */
+    private FontMapper createIdentityFontMapper() {
+        return new FontMapper() {
+            @Override
+            public String getFontName(String fontFamily, String fontWeight, String fontStyle) {
+                // Retorna o próprio nome da família de fontes, preservando-a
+                return fontFamily;
+            }
+
+            @Override
+            public Map<String, PhysicalFont> getFontMap() {
+                // Retorna todas as fontes físicas disponíveis
+                Map<String, PhysicalFont> fontMap = new HashMap<>();
+                for (PhysicalFont font : PhysicalFonts.getPhysicalFonts().values()) {
+                    fontMap.put(font.getName(), font);
+                }
+                return fontMap;
+            }
+
+            @Override
+            public PhysicalFont get(String fontFamily) {
+                // Retorna a fonte física correspondente ao nome da família
+                return PhysicalFonts.get(fontFamily);
+            }
+        };
     }
 
     /**
