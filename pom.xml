@@ -15,6 +15,7 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <docx.version>11.4.9</docx.version>
     </properties>
 
     <dependencies>
@@ -22,13 +23,13 @@
         <dependency>
             <groupId>org.docx4j</groupId>
             <artifactId>docx4j-JAXB-ReferenceImpl</artifactId>
-            <version>11.5.12</version>
+            <version>${docx.version}</version>
         </dependency>
 
         <dependency>
             <groupId>org.docx4j</groupId>
             <artifactId>docx4j-export-fo</artifactId>
-            <version>11.5.12</version>
+            <version>${docx.version}</version>
         </dependency>
 
         <!-- ── Logging ───────────────────────────────────────────────────── -->
