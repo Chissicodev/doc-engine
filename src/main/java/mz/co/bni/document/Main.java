@@ -1,5 +1,7 @@
 package mz.co.bni.document;
 
+import mz.co.bni.document.config.WordToPdfConverter;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -130,7 +132,7 @@ public class Main {
 
 				.build();
 
-		gravar(engine.gerarDocx(cenarioB), "cenario_b_extracto.docx");
+		gravaPDF(engine.gerarDocx(cenarioB), "cenario_b_extracto.pdf");
 //		gravar(engine.gerarPdf(cenarioB), "cenario_b_extracto.pdf");
 
 		System.out.println("\n================================================");
@@ -175,5 +177,10 @@ public class Main {
 		Path p = Paths.get(nome);
 		Files.write(p, dados);
 		System.out.println("  [OK] " + p.toAbsolutePath());
+	}
+
+
+	private static void gravaPDF(byte[] dados, String nome) throws Exception {
+		gravar(new WordToPdfConverter().convert(dados), nome);
 	}
 }
