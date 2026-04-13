@@ -30,273 +30,273 @@ import java.util.*;
  *   2. Getter booleano      → isNomeAtributo()
  *   3. Acesso directo ao campo
  *
- * Se o objecto for um Map<String, ?>, usa as entradas directamente.
+ * Se o objecto for um Map<String,?>, usa as entradas directamente.
  *
  * ── Uso ──────────────────────────────────────────────────────────────────────
  *
- *   DocumentoEngine engine = DocumentoEngine.criar()
- *           .comLibreOffice("C:\\...\\soffice.exe"); // opcional
+ *   DocumentoEngine engine = DocumentoEngine.create()
+ *           .withLibreOffice("C:\\...\\soffice.exe"); // opcional
  *
- *   byte[] pdf = engine.gerarPdf(
+ *   byte[] pdf = engine.generatePdf(
  *       DocumentoRequest.builder()
  *           .template(stream)
- *           .dado("nomeCliente",       "BNI, SA")
- *           .dado("movimento",         listaDeMovimentos)
- *           .dado("IMAGE_LOGO_BANCO",  logoBytes)
+ *           .data("nomeCliente",       "BNI, SA")
+ *           .data("movimento",         listaDeMovimentos)
+ *           .data("IMAGE_LOGO_BANCO",  logoBytes)
  *           .build()
  *   );
  */
 public class DocumentoEngine {
 
-	private static final Logger log = LoggerFactory.getLogger(DocumentoEngine.class);
+private static final Logger log = LoggerFactory.getLogger(DocumentoEngine.class);
 
-	private final DocxTemplateProcessor processor;
-	private LibreOfficeConverter loConverter;
+private final DocxTemplateProcessor processor;
+private LibreOfficeConverter loConverter;
 
-	private DocumentoEngine() {
-		this.processor = new DocxTemplateProcessor();
-	}
+private DocumentoEngine() {
+this.processor = new DocxTemplateProcessor();
+}
 
-	// ── Criação ───────────────────────────────────────────────────────────────
+// ── Criação ───────────────────────────────────────────────────────────────
 
-	public static DocumentoEngine criar() {return new DocumentoEngine();}
+public static DocumentoEngine create() { return new DocumentoEngine(); }
 
-	/**
-	 * Configura o LibreOffice para conversão PDF.
-	 *
-	 * Windows instalado : "C:\\Program Files\\LibreOffice\\program\\soffice.exe"
-	 * Windows portable  : "C:\\Tools\\LibreOfficePortable\\App\\libreoffice\\program\\soffice.exe"
-	 * Linux             : "/usr/bin/soffice"
-	 */
-	public DocumentoEngine comLibreOffice(String sofficeExe) {
-		this.loConverter = new LibreOfficeConverter(sofficeExe);
-		log.info("LibreOffice configurado: {}", sofficeExe);
-		return this;
-	}
+/**
+ * Configura o LibreOffice para conversão PDF.
+ *
+ * Windows instalado : "C:\\Program Files\\LibreOffice\\program\\soffice.exe"
+ * Windows portable  : "C:\\Tools\\LibreOfficePortable\\App\\libreoffice\\program\\soffice.exe"
+ * Linux             : "/usr/bin/soffice"
+ */
+public DocumentoEngine withLibreOffice(String sofficeExe) {
+this.loConverter = new LibreOfficeConverter(sofficeExe);
+log.info("LibreOffice configurado: {}", sofficeExe);
+return this;
+}
 
-	// ── Geração ───────────────────────────────────────────────────────────────
+// ── Geração ───────────────────────────────────────────────────────────────
 
-	/** Gera o documento como DOCX. */
-	public byte[] gerarDocx(DocumentoRequest request) throws Exception {
-		Dados dados = classificar(request.getDados());
+/** Gera o documento como DOCX. */
+public byte[] generateDocx(DocumentoRequest request) throws Exception {
+Data data = classify(request.getData());
 
-		log.info("Gerando DOCX — {} campos, {} tabelas, {} imagens", dados.campos.size(), dados.tabelas.size(), dados.imagens.size());
+log.info("Gerando DOCX — {} campos, {} tabelas, {} imagens", data.fields.size(), data.tables.size(), data.images.size());
 
-		return processor.processar(request.getTemplate(), dados.campos, dados.tabelas, dados.imagens);
-	}
+return processor.process(request.getTemplate(), data.fields, data.tables, data.images);
+}
 
-	/** Gera o documento como PDF via LibreOffice. */
-	public byte[] gerarPdf(DocumentoRequest request) throws Exception {
-		if (loConverter == null)
-			throw new IllegalStateException("LibreOffice não configurado. Use .comLibreOffice(caminho)");
-		return loConverter.converter(gerarDocx(request));
-	}
+/** Gera o documento como PDF via LibreOffice. */
+public byte[] generatePdf(DocumentoRequest request) throws Exception {
+if (loConverter == null)
+throw new IllegalStateException("LibreOffice não configurado. Use .withLibreOffice(caminho)");
+return loConverter.convert(generateDocx(request));
+}
 
-	/**
-	 * Gera DOCX e PDF sem processar o template duas vezes.
-	 * Se LibreOffice não estiver configurado, pdf será null.
-	 */
-	public Resultado gerarDocxEPdf(DocumentoRequest request) throws Exception {
-		byte[] docx = gerarDocx(request);
-		byte[] pdf = loConverter != null ? loConverter.converter(docx) : null;
-		return new Resultado(docx, pdf);
-	}
+/**
+ * Gera DOCX e PDF sem processar o template duas vezes.
+ * Se LibreOffice não estiver configurado, pdf será null.
+ */
+public Result generateDocxAndPdf(DocumentoRequest request) throws Exception {
+byte[] docx = generateDocx(request);
+byte[] pdf = loConverter != null ? loConverter.convert(docx) : null;
+return new Result(docx, pdf);
+}
 
-	// ── Classificação do mapa de dados ────────────────────────────────────────
+// ── Classificação do mapa de dados ────────────────────────────────────────
 
-	/**
-	 * Percorre o mapa de dados e classifica cada entrada pelo tipo do valor:
-	 *   byte[]  → imagem
-	 *   List<?> → tabela
-	 *   outros  → campo estático
-	 */
-	private Dados classificar(Map<String, Object> mapa) {
-		Map<String, String> campos = new LinkedHashMap<>();
-		Map<String, List<Map<String, String>>> tabelas = new LinkedHashMap<>();
-		Map<String, byte[]> imagens = new LinkedHashMap<>();
+/**
+ * Percorre o mapa de dados e classifica cada entrada pelo tipo do valor:
+ *   byte[]  → imagem
+ *   List<?> → tabela
+ *   outros  → campo estático
+ */
+private Data classify(Map<String, Object> map) {
+Map<String, String> fields = new LinkedHashMap<>();
+Map<String, List<Map<String, String>>> tables = new LinkedHashMap<>();
+Map<String, byte[]> images = new LinkedHashMap<>();
 
-		for (Map.Entry<String, Object> entry : mapa.entrySet()) {
-			String chave = entry.getKey();
-			Object valor = entry.getValue();
+for (Map.Entry<String, Object> entry : map.entrySet()) {
+String key = entry.getKey();
+Object value = entry.getValue();
 
-			if (valor instanceof byte[] bytes) {
-				// byte[] → imagem
-				imagens.put(chave, bytes);
-				log.debug("Classificado como imagem: '{}'", chave);
+if (value instanceof byte[] bytes) {
+// byte[] → imagem
+images.put(key, bytes);
+log.debug("Classificado como imagem: '{}'", key);
 
-			}
-			else if (valor instanceof List<?> lista) {
-				// List<?> → tabela variável
-				tabelas.put(chave, converterLista(chave, lista));
-				log.debug("Classificado como tabela: '{}' ({} linhas)", chave, lista.size());
+}
+else if (value instanceof List<?> list) {
+// List<?> → tabela variável
+tables.put(key, convertList(key, list));
+log.debug("Classificado como tabela: '{}' ({} linhas)", key, list.size());
 
-			}
-			else {
-				// qualquer outro tipo → campo estático
-				campos.put(chave, valor != null ? valor.toString() : "");
-				log.debug("Classificado como campo: '{}' = '{}'", chave, valor);
-			}
-		}
+}
+else {
+// qualquer outro tipo → campo estático
+fields.put(key, value != null ? value.toString() : "");
+log.debug("Classificado como campo: '{}' = '{}'", key, value);
+}
+}
 
-		return new Dados(campos, tabelas, imagens);
-	}
+return new Data(fields, tables, images);
+}
 
-	// ── Conversão de listas em tabelas ────────────────────────────────────────
+// ── Conversão de listas em tabelas ────────────────────────────────────────
 
-	/**
-	 * Converte uma List<?> numa lista de mapas { "prefixo.atributo" → "valor" }.
-	 *
-	 * Os atributos são descobertos automaticamente a partir do primeiro objecto
-	 * da lista, pela ordem de declaração dos campos na classe.
-	 * Se a lista estiver vazia, devolve uma lista com uma linha em branco
-	 * para manter a estrutura visual da tabela no documento.
-	 */
-	private List<Map<String, String>> converterLista(String prefixo, List<?> lista) {
-		if (lista.isEmpty()) {
-			log.debug("Tabela '{}' vazia — linha em branco.", prefixo);
-			return List.of(Map.of()); // o DocxTemplateProcessor extrai as chaves do template
-		}
+/**
+ * Converte uma List<?> numa lista de mapas { "prefixo.atributo" → "valor" }.
+ *
+ * Os atributos são descobertos automaticamente a partir do primeiro objecto
+ * da lista, pela ordem de declaração dos campos na classe.
+ * Se a lista estiver vazia, devolve uma lista com uma linha em branco
+ * para manter a estrutura visual da tabela no documento.
+ */
+private List<Map<String, String>> convertList(String prefix, List<?> list) {
+if (list.isEmpty()) {
+log.debug("Tabela '{}' vazia — linha em branco.", prefix);
+return List.of(Map.of()); // o DocxTemplateProcessor extrai as chaves do template
+}
 
-		// Descobrir atributos a partir do primeiro objecto
-		List<String> atributos = descobrirAtributos(lista.get(0));
+// Descobrir atributos a partir do primeiro objecto
+List<String> attributes = discoverAttributes(list.get(0));
 
-		List<Map<String, String>> linhasMapeadas = new ArrayList<>();
-		for (Object objeto : lista) {
-			linhasMapeadas.add(mapearObjeto(objeto, prefixo, atributos));
-		}
-		return linhasMapeadas;
-	}
+List<Map<String, String>> mappedRows = new ArrayList<>();
+for (Object obj : list) {
+mappedRows.add(mapObject(obj, prefix, attributes));
+}
+return mappedRows;
+}
 
-	/**
-	 * Descobre os atributos de um objecto para usar como colunas da tabela.
-	 *
-	 * Para Map<String, ?>: usa as chaves do mapa.
-	 * Para POJO: usa os campos declarados (mantém a ordem de declaração),
-	 *            atravessando a hierarquia de classes (excluindo Object).
-	 */
-	private List<String> descobrirAtributos(Object objeto) {
-		if (objeto instanceof Map<?, ?> mapa) {
-			return mapa.keySet().stream().map(Object::toString).toList();
-		}
+/**
+ * Descobre os atributos de um objecto para usar como colunas da tabela.
+ *
+ * Para Map<String, ?>: usa as chaves do mapa.
+ * Para POJO: usa os campos declarados (mantém a ordem de declaração),
+ *            atravessando a hierarquia de classes (excluindo Object).
+ */
+private List<String> discoverAttributes(Object obj) {
+if (obj instanceof Map<?, ?> map) {
+return map.keySet().stream().map(Object::toString).toList();
+}
 
-		List<String> atributos = new ArrayList<>();
-		Class<?> classe = objeto.getClass();
+List<String> attributes = new ArrayList<>();
+Class<?> clazz = obj.getClass();
 
-		// Atravessar hierarquia de classes (excluir Object)
-		List<Class<?>> hierarquia = new ArrayList<>();
-		while (classe != null && classe != Object.class) {
-			hierarquia.add(0, classe); // superclasse primeiro → preserva ordem lógica
-			classe = classe.getSuperclass();
-		}
+// Atravessar hierarquia de classes (excluir Object)
+List<Class<?>> hierarchy = new ArrayList<>();
+while (clazz != null && clazz != Object.class) {
+hierarchy.add(0, clazz); // superclasse primeiro → preserva ordem lógica
+clazz = clazz.getSuperclass();
+}
 
-		for (Class<?> c : hierarquia) {
-			for (Field campo : c.getDeclaredFields()) {
-				// Ignorar campos sintéticos (gerados pelo compilador) e estáticos
-				if (!campo.isSynthetic() && !java.lang.reflect.Modifier.isStatic(campo.getModifiers())) {
-					atributos.add(campo.getName());
-				}
-			}
-		}
+for (Class<?> c : hierarchy) {
+for (Field field : c.getDeclaredFields()) {
+// Ignorar campos sintéticos (gerados pelo compilador) e estáticos
+if (!field.isSynthetic() && !java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+attributes.add(field.getName());
+}
+}
+}
 
-		return atributos;
-	}
+return attributes;
+}
 
-	/**
-	 * Mapeia um objecto para { "prefixo.atributo" → "valor" }.
-	 * Lê cada atributo via getter ou acesso directo ao campo.
-	 */
-	private Map<String, String> mapearObjeto(Object objeto, String prefixo, List<String> atributos) {
-		Map<String, String> linha = new LinkedHashMap<>();
-		for (String atributo : atributos) {
-			linha.put(atributo, lerValor(objeto, atributo));
-		}
-		return linha;
-	}
+/**
+ * Mapeia um objecto para { "prefixo.atributo" → "valor" }.
+ * Lê cada atributo via getter ou acesso directo ao campo.
+ */
+private Map<String, String> mapObject(Object obj, String prefix, List<String> attributes) {
+Map<String, String> row = new LinkedHashMap<>();
+for (String attribute : attributes) {
+row.put(attribute, readValue(obj, attribute));
+}
+return row;
+}
 
-	/**
-	 * Lê o valor de um atributo de um objecto.
-	 *
-	 * Tenta por esta ordem:
-	 *   1. Map.get(atributo)
-	 *   2. getter convencional → getNomeAtributo()
-	 *   3. getter booleano     → isNomeAtributo()
-	 *   4. acesso directo ao campo (incluindo privados e superclasses)
-	 */
-	@SuppressWarnings("unchecked")
-	private String lerValor(Object objeto, String atributo) {
-		if (objeto == null)
-			return "";
+/**
+ * Lê o valor de um atributo de um objecto.
+ *
+ * Tenta por esta ordem:
+ *   1. Map.get(atributo)
+ *   2. getter convencional → getNomeAtributo()
+ *   3. getter booleano     → isNomeAtributo()
+ *   4. acesso directo ao campo (incluindo privados e superclasses)
+ */
+@SuppressWarnings("unchecked")
+private String readValue(Object obj, String attribute) {
+if (obj == null)
+return "";
 
-		// 1. Map
-		if (objeto instanceof Map<?, ?> mapa) {
-			Object val = mapa.get(atributo);
-			return val != null ? val.toString() : "";
-		}
+// 1. Map
+if (obj instanceof Map<?, ?> map) {
+Object val = map.get(attribute);
+return val != null ? val.toString() : "";
+}
 
-		Class<?> classe = objeto.getClass();
+Class<?> clazz = obj.getClass();
 
-		// 2. Getter convencional → getAtributo()
-		try {
-			Method getter = classe.getMethod("get" + capitalize(atributo));
-			Object val = getter.invoke(objeto);
-			return val != null ? val.toString() : "";
-		}
-		catch (NoSuchMethodException ignored) {
-		}
-		catch (Exception e) {
-			log.warn("Erro no getter '{}': {}", atributo, e.getMessage());
-		}
+// 2. Getter convencional → getAtributo()
+try {
+Method getter = clazz.getMethod("get" + capitalize(attribute));
+Object val = getter.invoke(obj);
+return val != null ? val.toString() : "";
+}
+catch (NoSuchMethodException ignored) {
+}
+catch (Exception e) {
+log.warn("Erro no getter '{}': {}", attribute, e.getMessage());
+}
 
-		// 3. Getter booleano → isAtributo()
-		try {
-			Method getter = classe.getMethod("is" + capitalize(atributo));
-			Object val = getter.invoke(objeto);
-			return val != null ? val.toString() : "";
-		}
-		catch (NoSuchMethodException ignored) {
-		}
-		catch (Exception e) {
-			log.warn("Erro no is-getter '{}': {}", atributo, e.getMessage());
-		}
+// 3. Getter booleano → isAtributo()
+try {
+Method getter = clazz.getMethod("is" + capitalize(attribute));
+Object val = getter.invoke(obj);
+return val != null ? val.toString() : "";
+}
+catch (NoSuchMethodException ignored) {
+}
+catch (Exception e) {
+log.warn("Erro no is-getter '{}': {}", attribute, e.getMessage());
+}
 
-		// 4. Acesso directo ao campo (atravessa hierarquia)
-		Field campo = encontrarCampo(classe, atributo);
-		if (campo != null) {
-			try {
-				campo.setAccessible(true);
-				Object val = campo.get(objeto);
-				return val != null ? val.toString() : "";
-			}
-			catch (Exception e) {
-				log.warn("Erro ao aceder campo '{}': {}", atributo, e.getMessage());
-			}
-		}
+// 4. Acesso directo ao campo (atravessa hierarquia)
+Field field = findField(clazz, attribute);
+if (field != null) {
+try {
+field.setAccessible(true);
+Object val = field.get(obj);
+return val != null ? val.toString() : "";
+}
+catch (Exception e) {
+log.warn("Erro ao aceder campo '{}': {}", attribute, e.getMessage());
+}
+}
 
-		log.warn("Atributo '{}' não encontrado em '{}'.", atributo, classe.getSimpleName());
-		return "";
-	}
+log.warn("Atributo '{}' não encontrado em '{}'.", attribute, clazz.getSimpleName());
+return "";
+}
 
-	private Field encontrarCampo(Class<?> classe, String nome) {
-		Class<?> c = classe;
-		while (c != null && c != Object.class) {
-			try {return c.getDeclaredField(nome);}
-			catch (NoSuchFieldException ignored) {c = c.getSuperclass();}
-		}
-		return null;
-	}
+private Field findField(Class<?> clazz, String name) {
+Class<?> c = clazz;
+while (c != null && c != Object.class) {
+try { return c.getDeclaredField(name); }
+catch (NoSuchFieldException ignored) { c = c.getSuperclass(); }
+}
+return null;
+}
 
-	private String capitalize(String s) {
-		if (s == null || s.isEmpty())
-			return s;
-		return Character.toUpperCase(s.charAt(0)) + s.substring(1);
-	}
+private String capitalize(String s) {
+if (s == null || s.isEmpty())
+return s;
+return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+}
 
-	// ── Estruturas internas ───────────────────────────────────────────────────
+// ── Estruturas internas ───────────────────────────────────────────────────
 
-	private record Dados(Map<String, String> campos, Map<String, List<Map<String, String>>> tabelas, Map<String, byte[]> imagens) {}
+private record Data(Map<String, String> fields, Map<String, List<Map<String, String>>> tables, Map<String, byte[]> images) {}
 
-	public record Resultado(byte[] docx, byte[] pdf) {
+public record Result(byte[] docx, byte[] pdf) {
 
-		public boolean temPdf() {return pdf != null;}
-	}
+public boolean hasPdf() { return pdf != null; }
+}
 }
