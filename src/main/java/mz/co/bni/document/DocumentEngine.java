@@ -14,48 +14,25 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
- * Motor genérico de geração de documentos.
+ * Generic document generation engine - OPTIMIZED.
  *
- * Inspecciona o mapa de dados do {@link } e roteia cada
- * entrada conforme o tipo do valor:
- *
- *   byte[]   → imagem     (altText = chave)
- *   List<?>  → tabela     (prefixo = chave, atributos dos objectos = colunas)
- *   outros   → campo      (placeholder ${chave} = valor.toString())
- *
- * ── Resolução de atributos nas tabelas ───────────────────────────────────────
- *
- * Para cada objecto de uma lista, o engine descobre os atributos por reflexão:
- *   1. Campos declarados na classe (mantém a ordem de declaração)
- *   2. Campos das superclasses (atravessa a hierarquia)
- *
- * Para cada atributo lê o valor por:
- *   1. Getter convencional  → getNomeAtributo()
- *   2. Getter booleano      → isNomeAtributo()
- *   3. Acesso directo ao campo
- *
- * Se o objecto for um Map<String,?>, usa as entradas directamente.
- *
- * ── Uso ──────────────────────────────────────────────────────────────────────
- *
- *   DocumentoEngine engine = DocumentoEngine.create()
- *           .withLibreOffice("C:\\...\\soffice.exe"); // opcional
- *
- *   byte[] pdf = engine.generatePdf(
- *       DocumentoRequest.builder()
- *           .template(stream)
- *           .data("nomeCliente",       "BNI, SA")
- *           .data("movimento",         listaDeMovimentos)
- *           .data("IMAGE_LOGO_BANCO",  logoBytes)
- *           .build()
- *   );
+ * Performance improvements:
+ *   - Cache of attributes discovered by reflection
+ *   - Cache of getter/is-getter methods
+ *   - Cache of fields by reflection
  */
 public class DocumentEngine {
 
 	private static final Logger log = LoggerFactory.getLogger(DocumentEngine.class);
+	
+	// Static caches for reuse between calls
+	private static final Map<Class<?>, List<String>> ATTRIBUTES_CACHE = new ConcurrentHashMap<>();
+	private static final Map<String, Method> GETTER_CACHE = new ConcurrentHashMap<>();
+	private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<>();
 
 	private final DocxTemplateProcessor processor;
 
@@ -63,23 +40,23 @@ public class DocumentEngine {
 		this.processor = new DocxTemplateProcessor();
 	}
 
-	// ── Criação ───────────────────────────────────────────────────────────────
+	// ── Creation ───────────────────────────────────────────────────────────────
 
-	public static DocumentEngine create() {return new DocumentEngine();}
+	public static DocumentEngine create() { return new DocumentEngine(); }
 
-	/** Gera o documento como DOCX. */
+	/** Generates the document as DOCX. */
 	public byte[] generateDocx(Map<String, Object> request, InputStream template) throws Exception {
 		ReportData data = classify(request);
-		return processor.processar(template, data.getFields(), data.getTables(), data.getImages());
+		return processor.process(template, data.getFields(), data.getTables(), data.getImages());
 	}
 
-	// ── Classificação do mapa de dados ────────────────────────────────────────
+	// ── Data map classification ────────────────────────────────────────
 
 	/**
-	 * Percorre o mapa de dados e classifica cada entrada pelo tipo do valor:
-	 *   byte[]  → imagem
-	 *   List<?> → tabela
-	 *   outros  → campo estático
+	 * Iterates through the data map and classifies each entry by value type:
+	 *   byte[]  → image
+	 *   List<?> → table
+	 *   others  → static field
 	 */
 	private ReportData classify(Map<String, Object> map) {
 		Map<String, String> fields = new LinkedHashMap<>();
@@ -92,7 +69,7 @@ public class DocumentEngine {
 
 			if (value instanceof byte[]) {
 				byte[] bytes = (byte[]) value;
-				// byte[] → imagem
+				// byte[] → image
 				images.put(key, bytes);
 
 			}
@@ -101,7 +78,7 @@ public class DocumentEngine {
 				tables.put(key, (List<Object>) list);
 			}
 			else {
-				// qualquer outro tipo → campo estático
+				// any other type → static field
 				fields.put(key, value != null ? value.toString() : "");
 			}
 		}
@@ -109,24 +86,24 @@ public class DocumentEngine {
 		return new ReportData(fields, tables, images);
 	}
 
-	// ── Conversão de listas em tabelas ────────────────────────────────────────
+	// ── Conversion of lists to tables ────────────────────────────────────────
 
 	/**
-	 * Converte uma List<?> numa lista de mapas { "prefixo.atributo" → "valor" }.
+	 * Converts a List<?> into a list of maps { "prefix.attribute" → "value" }.
 	 *
-	 * Os atributos são descobertos automaticamente a partir do primeiro objecto
-	 * da lista, pela ordem de declaração dos campos na classe.
-	 * Se a lista estiver vazia, devolve uma lista com uma linha em branco
-	 * para manter a estrutura visual da tabela no documento.
+	 * Attributes are discovered automatically from the first object
+	 * in the list, by field declaration order in the class.
+	 * If the list is empty, returns a list with one blank row
+	 * to maintain the visual structure of the table in the document.
 	 */
 	private List<Map<String, String>> convertList(String prefix, List<?> list) {
 		if (list == null || list.isEmpty()) {
-			log.debug("Tabela '{}' vazia — linha em branco.", prefix);
+			log.debug("Table '{}' empty — blank row.", prefix);
 			List<Map<String, String>> result = new ArrayList<>();
-			result.add(new HashMap<>()); // linha em branco
+			result.add(new HashMap<>()); // blank row
 			return result;
 		}
-		// Descobrir atributos a partir do primeiro objecto
+		// Discover attributes from the first object
 		List<String> attributes = discoverAttributes(list.get(0));
 
 		List<Map<String, String>> mappedRows = new ArrayList<>();
@@ -137,11 +114,12 @@ public class DocumentEngine {
 	}
 
 	/**
-	 * Descobre os atributos de um objecto para usar como colunas da tabela.
+	 * Discovers attributes of an object to use as table columns - OPTIMIZED VERSION WITH CACHE.
 	 *
-	 * Para Map<String, ?>: usa as chaves do mapa.
-	 * Para POJO: usa os campos declarados (mantém a ordem de declaração),
-	 *            atravessando a hierarquia de classes (excluindo Object).
+	 * For Map<String, ?>: uses map keys.
+	 * For POJO: uses declared fields (maintains declaration order),
+	 *           traversing the class hierarchy (excluding Object).
+	 *           Result is cached for reuse.
 	 */
 	private List<String> discoverAttributes(Object obj) {
 		if (obj instanceof Map<?, ?>) {
@@ -149,31 +127,41 @@ public class DocumentEngine {
 			return map.keySet().stream().map(Object::toString).collect(Collectors.toList());
 		}
 
-		List<String> attributes = new ArrayList<>();
 		Class<?> clazz = obj.getClass();
+		
+		// Check cache first
+		List<String> cached = ATTRIBUTES_CACHE.get(clazz);
+		if (cached != null) {
+			return new ArrayList<>(cached); // Return copy for safety
+		}
 
-		// Atravessar hierarquia de classes (excluir Object)
+		List<String> attributes = new ArrayList<>();
+
+		// Traverse class hierarchy (exclude Object)
 		List<Class<?>> hierarchy = new ArrayList<>();
 		while (clazz != null && clazz != Object.class) {
-			hierarchy.add(0, clazz); // superclasse primeiro → preserva ordem lógica
+			hierarchy.add(0, clazz); // superclass first → preserves logical order
 			clazz = clazz.getSuperclass();
 		}
 
 		for (Class<?> c : hierarchy) {
 			for (Field field : c.getDeclaredFields()) {
-				// Ignorar campos sintéticos (gerados pelo compilador) e estáticos
+				// Ignore synthetic fields (generated by compiler) and static fields
 				if (!field.isSynthetic() && !java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
 					attributes.add(field.getName());
 				}
 			}
 		}
 
+		// Save to cache
+		ATTRIBUTES_CACHE.put(obj.getClass(), new ArrayList<>(attributes));
+
 		return attributes;
 	}
 
 	/**
-	 * Mapeia um objecto para { "prefixo.atributo" → "valor" }.
-	 * Lê cada atributo via getter ou acesso directo ao campo.
+	 * Maps an object to { "prefix.attribute" → "value" }.
+	 * Reads each attribute via getter or direct field access.
 	 */
 	private Map<String, String> mapObject(Object obj, String prefix, List<String> attributes) {
 		Map<String, String> row = new LinkedHashMap<>();
@@ -184,13 +172,13 @@ public class DocumentEngine {
 	}
 
 	/**
-	 * Lê o valor de um atributo de um objecto.
+	 * Reads the value of an attribute from an object - OPTIMIZED VERSION WITH CACHE.
 	 *
-	 * Tenta por esta ordem:
-	 *   1. Map.get(atributo)
-	 *   2. getter convencional → getNomeAtributo()
-	 *   3. getter booleano     → isNomeAtributo()
-	 *   4. acesso directo ao campo (incluindo privados e superclasses)
+	 * Tries in this order:
+	 *   1. Map.get(attribute)
+	 *   2. conventional getter → getAttributeName() (with cache)
+	 *   3. boolean getter        → isAttributeName() (with cache)
+	 *   4. direct field access (with cache)
 	 */
 	@SuppressWarnings("unchecked")
 	private String readValue(Object obj, String attribute) {
@@ -205,54 +193,90 @@ public class DocumentEngine {
 		}
 
 		Class<?> clazz = obj.getClass();
+		String capitalized = capitalize(attribute);
 
-		// 2. Getter convencional → getAtributo()
-		try {
-			Method getter = clazz.getMethod("get" + capitalize(attribute));
-			Object val = getter.invoke(obj);
-			return val != null ? val.toString() : "";
-		}
-		catch (NoSuchMethodException ignored) {
-		}
-		catch (Exception e) {
-			log.warn("Erro no getter '{}': {}", attribute, e.getMessage());
-		}
-
-		// 3. Getter booleano → isAtributo()
-		try {
-			Method getter = clazz.getMethod("is" + capitalize(attribute));
-			Object val = getter.invoke(obj);
-			return val != null ? val.toString() : "";
-		}
-		catch (NoSuchMethodException ignored) {
-		}
-		catch (Exception e) {
-			log.warn("Erro no is-getter '{}': {}", attribute, e.getMessage());
+		// 2. Conventional getter (with cache)
+		Method getter = getGetterFromCache(clazz, "get" + capitalized);
+		if (getter != null) {
+			try {
+				Object val = getter.invoke(obj);
+				return val != null ? val.toString() : "";
+			} catch (Exception e) {
+				log.warn("Error in getter '{}': {}", attribute, e.getMessage());
+			}
 		}
 
-		// 4. Acesso directo ao campo (atravessa hierarquia)
-		Field field = findField(clazz, attribute);
+		// 3. Boolean getter (with cache)
+		Method isGetter = getGetterFromCache(clazz, "is" + capitalized);
+		if (isGetter != null) {
+			try {
+				Object val = isGetter.invoke(obj);
+				return val != null ? val.toString() : "";
+			} catch (Exception e) {
+				log.warn("Error in is-getter '{}': {}", attribute, e.getMessage());
+			}
+		}
+
+		// 4. Direct field access (with cache)
+		Field field = getFieldFromCache(clazz, attribute);
 		if (field != null) {
 			try {
 				field.setAccessible(true);
 				Object val = field.get(obj);
 				return val != null ? val.toString() : "";
-			}
-			catch (Exception e) {
-				log.warn("Erro ao aceder campo '{}': {}", attribute, e.getMessage());
+			} catch (Exception e) {
+				log.warn("Error accessing field '{}': {}", attribute, e.getMessage());
 			}
 		}
 
-		log.warn("Atributo '{}' não encontrado em '{}'.", attribute, clazz.getSimpleName());
+		log.warn("Attribute '{}' not found in '{}'.", attribute, clazz.getSimpleName());
 		return "";
 	}
 
-	private Field findField(Class<?> clazz, String name) {
-		Class<?> c = clazz;
-		while (c != null && c != Object.class) {
-			try {return c.getDeclaredField(name);}
-			catch (NoSuchFieldException ignored) {c = c.getSuperclass();}
+	/**
+	 * Gets getter from cache or discovers via reflection and saves to cache.
+	 */
+	private Method getGetterFromCache(Class<?> cls, String methodName) {
+		String cacheKey = cls.getName() + "#" + methodName;
+		Method method = GETTER_CACHE.get(cacheKey);
+		
+		if (method != null) {
+			return method;
 		}
+		
+		try {
+			method = cls.getMethod(methodName);
+			GETTER_CACHE.put(cacheKey, method);
+			return method;
+		} catch (NoSuchMethodException e) {
+			GETTER_CACHE.put(cacheKey, null); // Cache negative result
+			return null;
+		}
+	}
+
+	/**
+	 * Gets field from cache or discovers via reflection and saves to cache.
+	 */
+	private Field getFieldFromCache(Class<?> cls, String fieldName) {
+		String cacheKey = cls.getName() + "#" + fieldName;
+		Field field = FIELD_CACHE.get(cacheKey);
+		
+		if (field != null) {
+			return field;
+		}
+		
+		Class<?> current = cls;
+		while (current != null && current != Object.class) {
+			try {
+				field = current.getDeclaredField(fieldName);
+				FIELD_CACHE.put(cacheKey, field);
+				return field;
+			} catch (NoSuchFieldException ignored) {
+				current = current.getSuperclass();
+			}
+		}
+		
+		FIELD_CACHE.put(cacheKey, null); // Cache negative result
 		return null;
 	}
 
