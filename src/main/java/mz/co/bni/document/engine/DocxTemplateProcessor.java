@@ -1,22 +1,28 @@
 package mz.co.bni.document.engine;
 
-import jakarta.xml.bind.JAXBException;
 import org.docx4j.XmlUtils;
 import org.docx4j.jaxb.XPathBinderAssociationIsPartialException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.PartName;
 import org.docx4j.openpackaging.parts.WordprocessingML.FooterPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
-import org.docx4j.openpackaging.parts.PartName;
 import org.docx4j.relationships.Relationship;
 import org.docx4j.wml.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import jakarta.xml.bind.JAXBElement;
-
+import javax.xml.bind.JAXBElement;
+import javax.xml.bind.JAXBException;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.util.*;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Motor genérico de processamento de templates DOCX.
@@ -52,12 +58,11 @@ public class DocxTemplateProcessor {
 	// API Pública
 	// ─────────────────────────────────────────────────────────────────────────
 
-	public byte[] processar(InputStream templateStream, Map<String, String> campos, Map<String, List<Map<String, String>>> tabelasVariaveis)
-			throws Exception {
-		return processar(templateStream, campos, tabelasVariaveis, Map.of());
+	public byte[] processar(InputStream templateStream, Map<String, String> campos, Map<String, List<Object>> tabelasVariaveis) throws Exception {
+		return processar(templateStream, campos, tabelasVariaveis, new HashMap<>());
 	}
 
-	public byte[] processar(InputStream templateStream, Map<String, String> campos, Map<String, List<Map<String, String>>> tabelasVariaveis,
+	public byte[] processar(InputStream templateStream, Map<String, String> campos, Map<String, List<Object>> tabelasVariaveis,
 			Map<String, byte[]> imagens) throws Exception {
 
 		log.info("Processando template — {} campos, {} tabelas, {} imagens", campos.size(), tabelasVariaveis.size(), imagens.size());
@@ -71,7 +76,7 @@ public class DocxTemplateProcessor {
 		fundirRunsFragmentadosNoRodape(pkg);
 
 		// 2. Tabelas variáveis
-		for (Map.Entry<String, List<Map<String, String>>> e : tabelasVariaveis.entrySet()) {
+		for (Map.Entry<String, List<Object>> e : tabelasVariaveis.entrySet()) {
 			processarTabelaVariavel(doc, e.getKey(), e.getValue());
 		}
 
@@ -234,15 +239,13 @@ public class DocxTemplateProcessor {
 
 		// Remover o runSeguinte
 		conteudo.remove(idxSeguinte);
-
-		log.debug("Runs fundidos: '{}' + '{}'", extrairTextoRun(runActual), textoExtra);
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────
 	// Tabelas Variáveis
 	// ─────────────────────────────────────────────────────────────────────────
 
-	private void processarTabelaVariavel(MainDocumentPart doc, String prefixo, List<Map<String, String>> linhas) {
+	private void processarTabelaVariavel(MainDocumentPart doc, String prefixo, List<Object> objectos) {
 		String marcador = PH_INICIO + prefixo + ".";
 
 		for (Object elem : doc.getContent()) {
@@ -266,26 +269,142 @@ public class DocxTemplateProcessor {
 			if (linhaModelo == null)
 				continue;
 
-			// Lista vazia → inserir uma linha com todos os campos em branco
-			// para manter a estrutura visual da tabela no documento
-			if (linhas.isEmpty() || (linhas.size() == 1 && linhas.get(0).isEmpty())) {
-				linhas = List.of(extrairChavesModelo(linhaModelo, prefixo));
-			}
-
+			// Colunas extraídas dos placeholders da linha-modelo do template
+			List<String> colunas = extrairColunas(linhaModelo, prefixo);
 			List<Tr> geradas = new ArrayList<>();
-			for (Map<String, String> dadosLinha : linhas) {
+			if (objectos.isEmpty()) {
 				Tr clone = clonar(linhaModelo);
-				substituirNaLinha(clone, dadosLinha, prefixo);
+				Map<String, String> vazios = new LinkedHashMap<>();
+				for (String c : colunas)
+					vazios.put(prefixo + "." + c, "");
+				percorrerTextos(clone, vazios);
 				geradas.add(clone);
+			}
+			else {
+				for (Object obj : objectos) {
+					Tr clone = clonar(linhaModelo);
+					fundirRunsNaLinha(clone);
+					Map<String, String> mapeados = new LinkedHashMap<>();
+					for (String col : colunas)
+						mapeados.put(prefixo + "." + col, lerValor(obj, col));
+					percorrerTextos(clone, mapeados);
+					geradas.add(clone);
+				}
 			}
 
 			rows.remove(idxModelo);
 			rows.addAll(idxModelo, geradas);
-			log.info("Tabela '{}': {} linhas geradas.", prefixo, geradas.size());
 			return;
 		}
 
-		log.warn("Tabela com marcador '{}' não encontrada.", marcador);
+	}
+
+	/**
+	 * Lê o valor de um atributo do objecto.
+	 * Tenta: Map → getter → is-getter → campo directo.
+	 */
+	private String lerValor(Object obj, String coluna) {
+		if (obj == null)
+			return "";
+
+		if (obj instanceof Map<?, ?>) {
+			Map mapa = (Map) obj;
+			Object val = mapa.get(coluna);
+			return val != null ? val.toString() : "";
+		}
+
+		Class<?> cls = obj.getClass();
+
+		try {
+			Method g = cls.getMethod("get" + capitalize(coluna));
+			Object val = g.invoke(obj);
+			return val != null ? val.toString() : "";
+		}
+		catch (NoSuchMethodException ignored) {
+		}
+		catch (Exception e) {log.warn("getter '{}': {}", coluna, e.getMessage());}
+
+		try {
+			Method g = cls.getMethod("is" + capitalize(coluna));
+			Object val = g.invoke(obj);
+			return val != null ? val.toString() : "";
+		}
+		catch (NoSuchMethodException ignored) {
+		}
+		catch (Exception e) {log.warn("is-getter '{}': {}", coluna, e.getMessage());}
+
+		Field campo = encontrarCampo(cls, coluna);
+		if (campo != null) {
+			try {
+				campo.setAccessible(true);
+				Object val = campo.get(obj);
+				return val != null ? val.toString() : "";
+			}
+			catch (Exception e) {log.warn("campo '{}': {}", coluna, e.getMessage());}
+		}
+
+		log.warn("Atributo '{}' não encontrado em '{}'.", coluna, cls.getSimpleName());
+		return "";
+	}
+
+	private String capitalize(String s) {
+		return (s == null || s.isEmpty()) ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+	}
+
+	private Field encontrarCampo(Class<?> cls, String nome) {
+		while (cls != null && cls != Object.class) {
+			try {return cls.getDeclaredField(nome);}
+			catch (NoSuchFieldException ignored) {cls = cls.getSuperclass();}
+		}
+		return null;
+	}
+
+	private void fundirRunsNaLinha(Tr linha) {
+		for (Object co : linha.getContent()) {
+			Tc c = desempacotar(co, Tc.class);
+			if (c == null)
+				continue;
+			for (Object po : c.getContent()) {
+				P p = desempacotar(po, P.class);
+				if (p != null)
+					fundirRunsNoParagrafo(p);
+			}
+		}
+	}
+
+	/**
+	 * Extrai os nomes das colunas a partir dos placeholders ${prefixo.coluna}
+	 * presentes na linha-modelo, pela ordem de aparição.
+	 */
+	private List<String> extrairColunas(Tr linhaModelo, String prefixo) {
+		String marcador = PH_INICIO + prefixo + ".";
+		List<String> colunas = new ArrayList<>();
+
+		for (Object celulaObj : linhaModelo.getContent()) {
+			Tc celula = desempacotar(celulaObj, Tc.class);
+			if (celula == null)
+				continue;
+			for (Object parObj : celula.getContent()) {
+				P p = desempacotar(parObj, P.class);
+				if (p == null)
+					continue;
+				String texto = extrairTextoParagrafo(p.getContent());
+				int pos = 0;
+				while (pos < texto.length()) {
+					int ini = texto.indexOf(marcador, pos);
+					if (ini == -1)
+						break;
+					int fim = texto.indexOf(PH_FIM, ini + marcador.length());
+					if (fim == -1)
+						break;
+					String coluna = texto.substring(ini + marcador.length(), fim);
+					if (!colunas.contains(coluna))
+						colunas.add(coluna);
+					pos = fim + 1;
+				}
+			}
+		}
+		return colunas;
 	}
 
 	private Tr clonar(Tr original) {
@@ -471,8 +590,11 @@ public class DocxTemplateProcessor {
 	private <T> T desempacotar(Object obj, Class<T> tipo) {
 		if (tipo.isInstance(obj))
 			return tipo.cast(obj);
-		if (obj instanceof JAXBElement<?> jaxb && tipo.isInstance(jaxb.getValue()))
-			return tipo.cast(jaxb.getValue());
+		if (obj instanceof JAXBElement<?>) {
+			JAXBElement<?> jaxb = (JAXBElement<?>) obj;
+			if (tipo.isInstance(jaxb.getValue()))
+				return tipo.cast(jaxb.getValue());
+		}
 		return null;
 	}
 }
