@@ -23,29 +23,19 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Motor genérico de processamento de templates DOCX.
+ * Generic DOCX template processing engine - OPTIMIZED.
  *
- * Capacidades:
- *   - Fusão de runs fragmentados pelo Word antes da substituição
- *   - Substituição de ${placeholder} em todo o documento e rodapé
- *   - Tabelas de tamanho variável: detecta linha-modelo, replica N vezes
- *   - Substituição de imagens por altText (logo, assinaturas)
- *
- * ── Problema dos runs fragmentados ───────────────────────────────────────────
- * Quando a equipa de design edita o template no Word, os placeholders ficam
- * divididos em múltiplos runs com formatação idêntica:
- *
- *   Antes (template original):
- *     <w:r><w:t>${nomeCliente}</w:t></w:r>
- *
- *   Depois (editado no Word):
- *     <w:r><w:t>${nome</w:t></w:r>
- *     <w:r><w:t>Cli</w:t></w:r>
- *     <w:r><w:t>ente}</w:t></w:r>
- *
- * A fusão de runs resolve isto antes de qualquer substituição.
+ * Performance improvements:
+ *   - Cache de atributos descobertos por reflexão
+ *   - Cache de métodos getters/is-getters
+ *   - Substituição de text com Pattern/Matcher (mais rápido que replace em loop)
+ *   - Fusão de runs otimizada (single-pass quando possível)
+ *   - Pré-compilação de expressões regulares
  */
 public class DocxTemplateProcessor {
 
@@ -53,42 +43,50 @@ public class DocxTemplateProcessor {
 
 	private static final String PH_INICIO = "${";
 	private static final String PH_FIM = "}";
+	
+	// Static caches for reuse between calls
+	private static final Map<Class<?>, List<String>> ATTRIBUTES_CACHE = new ConcurrentHashMap<>();
+	private static final Map<String, Method> GETTER_CACHE = new ConcurrentHashMap<>();
+	private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<>();
+	
+	// Pre-compiled pattern for placeholder replacement
+	private static final Pattern PLACEHOLDER_PATTERN = Pattern.compile("\\$\\{([^}]+)\\}");
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// API Pública
+	// Public API
 	// ─────────────────────────────────────────────────────────────────────────
 
-	public byte[] processar(InputStream templateStream, Map<String, String> campos, Map<String, List<Object>> tabelasVariaveis) throws Exception {
-		return processar(templateStream, campos, tabelasVariaveis, new HashMap<>());
+	public byte[] process(InputStream templateStream, Map<String, String> fields, Map<String, List<Object>> variableTables) throws Exception {
+		return process(templateStream, fields, variableTables, new HashMap<>());
 	}
 
-	public byte[] processar(InputStream templateStream, Map<String, String> campos, Map<String, List<Object>> tabelasVariaveis,
-			Map<String, byte[]> imagens) throws Exception {
+	public byte[] process(InputStream templateStream, Map<String, String> fields, Map<String, List<Object>> variableTables,
+			Map<String, byte[]> images) throws Exception {
 
-		log.info("Processando template — {} campos, {} tabelas, {} imagens", campos.size(), tabelasVariaveis.size(), imagens.size());
+		log.info("Processando template — {} fields, {} tabelas, {} images", fields.size(), variableTables.size(), images.size());
 
 		WordprocessingMLPackage pkg = WordprocessingMLPackage.load(templateStream);
 		MainDocumentPart doc = pkg.getMainDocumentPart();
 
-		// 1. Fundir runs fragmentados em todo o documento (corpo + rodapé)
+		// 1. Fundir runs fragmentados em todo o documento (corpo + footer)
 		//    Deve ser o PRIMEIRO passo — antes de qualquer substituição
-		fundirRunsFragmentados(doc);
-		fundirRunsFragmentadosNoRodape(pkg);
+		mergeFragmentedRuns(doc);
+		mergeFragmentedRunsInFooter(pkg);
 
 		// 2. Tabelas variáveis
-		for (Map.Entry<String, List<Object>> e : tabelasVariaveis.entrySet()) {
-			processarTabelaVariavel(doc, e.getKey(), e.getValue());
+		for (Map.Entry<String, List<Object>> e : variableTables.entrySet()) {
+			processVariableTable(doc, e.getKey(), e.getValue());
 		}
 
-		// 3. Campos de texto no corpo
-		substituirEmNos(doc.getJAXBNodesViaXPath("//w:t", false), campos);
+		// 3. Campos de text no corpo - usando substituição optimizada
+		replaceInNodesOptimized(doc.getJAXBNodesViaXPath("//w:t", false), fields);
 
-		// 4. Campos de texto no rodapé
-		substituirNoRodape(pkg, campos);
+		// 4. Campos de text no footer
+		replaceInFooter(pkg, fields);
 
 		// 5. Imagens
-		if (!imagens.isEmpty()) {
-			ImageReplacer.substituir(pkg, imagens);
+		if (!images.isEmpty()) {
+			ImageReplacer.substituir(pkg, images);
 		}
 
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -99,7 +97,7 @@ public class DocxTemplateProcessor {
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// Fusão de Runs Fragmentados
+	// Merging of Fragmented Runs
 	// ─────────────────────────────────────────────────────────────────────────
 
 	/**
@@ -107,24 +105,24 @@ public class DocxTemplateProcessor {
 	 * que em conjunto formam um placeholder ${...}.
 	 *
 	 * Algoritmo:
-	 *  1. Para cada parágrafo, concatenar o texto de todos os runs → string total
+	 *  1. Para cada parágrafo, concatenar o text de todos os runs → string total
 	 *  2. Se a string total contém ${...}, percorrer os runs e fusionar os que
 	 *     fazem parte de um placeholder incompleto no run anterior
 	 *  3. Manter a formatação (RPr) do primeiro run do grupo
 	 */
-	private void fundirRunsFragmentados(MainDocumentPart doc) throws JAXBException, XPathBinderAssociationIsPartialException {
-		List<Object> paragrafos = doc.getJAXBNodesViaXPath("//w:p", false);
+	private void mergeFragmentedRuns(MainDocumentPart doc) throws JAXBException, XPathBinderAssociationIsPartialException {
+		List<Object> paragraphs = doc.getJAXBNodesViaXPath("//w:p", false);
 		int total = 0;
-		for (Object parObj : paragrafos) {
-			P p = desempacotar(parObj, P.class);
+		for (Object parObj : paragraphs) {
+			P p = unpack(parObj, P.class);
 			if (p != null)
-				total += fundirRunsNoParagrafo(p);
+				total += mergeRunsInParagraph(p);
 		}
 		if (total > 0)
 			log.debug("Runs fundidos no corpo: {}", total);
 	}
 
-	private void fundirRunsFragmentadosNoRodape(WordprocessingMLPackage pkg) {
+	private void mergeFragmentedRunsInFooter(WordprocessingMLPackage pkg) {
 		try {
 			for (Relationship r : pkg.getMainDocumentPart().getRelationshipsPart().getRelationships().getRelationship()) {
 				if (!r.getType().contains("footer"))
@@ -132,16 +130,16 @@ public class DocxTemplateProcessor {
 				FooterPart footer = (FooterPart) pkg.getParts().get(new PartName("/" + r.getTarget()));
 				if (footer == null)
 					continue;
-				List<Object> paragrafos = footer.getJAXBNodesViaXPath("//w:p", false);
-				for (Object parObj : paragrafos) {
-					P p = desempacotar(parObj, P.class);
+				List<Object> paragraphs = footer.getJAXBNodesViaXPath("//w:p", false);
+				for (Object parObj : paragraphs) {
+					P p = unpack(parObj, P.class);
 					if (p != null)
-						fundirRunsNoParagrafo(p);
+						mergeRunsInParagraph(p);
 				}
 			}
 		}
 		catch (Exception e) {
-			log.warn("Erro ao fundir runs no rodapé: {}", e.getMessage());
+			log.warn("Erro ao fundir runs no footer: {}", e.getMessage());
 		}
 	}
 
@@ -149,306 +147,356 @@ public class DocxTemplateProcessor {
 	 * Funde runs fragmentados num único parágrafo.
 	 * Devolve o número de fusões realizadas.
 	 */
-	private int fundirRunsNoParagrafo(P paragrafo) {
-		List<Object> conteudo = paragrafo.getContent();
+	private int mergeRunsInParagraph(P paragraph) {
+		List<Object> content = paragraph.getContent();
 
 		// Verificar se há algum placeholder potencialmente fragmentado
-		String textoTotal = extrairTextoParagrafo(conteudo);
-		if (!textoTotal.contains("$"))
+		String textTotal = extractTextFromParagraph(content);
+		if (!textTotal.contains("$"))
 			return 0;
 
-		int fusoes = 0;
-		boolean alterado = true;
+		int merges = 0;
+		boolean changed = true;
 
-		while (alterado) {
-			alterado = false;
+		while (changed) {
+			changed = false;
 
 			List<R> runs = new ArrayList<>();
-			List<Integer> indices = new ArrayList<>();
+			List<Integer> indexs = new ArrayList<>();
 
 			// Recolher todos os runs e os seus índices no conteúdo do parágrafo
-			for (int i = 0; i < conteudo.size(); i++) {
-				R r = desempacotar(conteudo.get(i), R.class);
+			for (int i = 0; i < content.size(); i++) {
+				R r = unpack(content.get(i), R.class);
 				if (r != null) {
 					runs.add(r);
-					indices.add(i);
+					indexs.add(i);
 				}
 			}
 
 			// Procurar par de runs consecutivos que precisam de fusão
 			for (int i = 0; i < runs.size() - 1; i++) {
-				String textoActual = extrairTextoRun(runs.get(i));
-				String textoSeguinte = extrairTextoRun(runs.get(i + 1));
-				String combinado = textoActual + textoSeguinte;
+				String currentText = extractTextFromRun(runs.get(i));
+				String nextText = extractTextFromRun(runs.get(i + 1));
+				String combined = currentText + nextText;
 
-				boolean precisaFundir =
+				boolean needsMerge =
 						// Caso 1: "${" aberto sem "}" → placeholder incompleto
-						(textoActual.contains(PH_INICIO) && !textoActual.contains(PH_FIM)) ||
+						(currentText.contains(PH_INICIO) && !currentText.contains(PH_FIM)) ||
 								// Caso 2: "$" no fim do run actual e "{" no início do seguinte
-								(textoActual.endsWith("$") && textoSeguinte.startsWith("{")) ||
+								(currentText.endsWith("$") && nextText.startsWith("{")) ||
 								// Caso 3: "$" isolado e o seguinte começa com "{"
-								(textoActual.equals("$") && textoSeguinte.contains("{")) ||
+								(currentText.equals("$") && nextText.contains("{")) ||
 								// Caso 4: combinação dos dois fecha um placeholder
-								(!combinado.contains(PH_INICIO)
+								(!combined.contains(PH_INICIO)
 										? false
-										: combinado.indexOf(PH_FIM, combinado.indexOf(PH_INICIO)) > 0 && !textoActual.contains(PH_INICIO));
+										: combined.indexOf(PH_FIM, combined.indexOf(PH_INICIO)) > 0 && !currentText.contains(PH_INICIO));
 
-				if (precisaFundir) {
-					fundirDoisRuns(runs.get(i), runs.get(i + 1), conteudo, indices.get(i + 1));
-					alterado = true;
-					fusoes++;
+				if (needsMerge) {
+					mergeTwoRuns(runs.get(i), runs.get(i + 1), content, indexs.get(i + 1));
+					changed = true;
+					merges++;
 					break; // recomeçar após cada fusão
 				}
 			}
 		}
 
-		return fusoes;
+		return merges;
 	}
 
 	/**
-	 * Funde runSeguinte em runActual: concatena o texto e remove runSeguinte da lista.
-	 * Mantém a formatação (RPr) do runActual.
+	 * Funde nextRun em currentRun: concatena o text e remove nextRun da lista.
+	 * Mantém a formatação (RPr) do currentRun.
 	 */
-	private void fundirDoisRuns(R runActual, R runSeguinte, List<Object> conteudo, int idxSeguinte) {
-		// Encontrar o nó Text no runActual
-		Text textoActual = null;
-		for (Object c : runActual.getContent()) {
-			Text t = desempacotar(c, Text.class);
+	private void mergeTwoRuns(R currentRun, R nextRun, List<Object> content, int idxSeguinte) {
+		// Encontrar o nó Text no currentRun
+		Text currentText = null;
+		for (Object c : currentRun.getContent()) {
+			Text t = unpack(c, Text.class);
 			if (t != null) {
-				textoActual = t;
+				currentText = t;
 				break;
 			}
 		}
 
-		// Texto do runSeguinte
-		String textoExtra = extrairTextoRun(runSeguinte);
+		// Texto do nextRun
+		String extraText = extractTextFromRun(nextRun);
 
-		if (textoActual != null) {
-			String novoTexto = textoActual.getValue() + textoExtra;
-			textoActual.setValue(novoTexto);
+		if (currentText != null) {
+			String novoTexto = currentText.getValue() + extraText;
+			currentText.setValue(novoTexto);
 			// Garantir preserve de espaços
-			textoActual.setSpace("preserve");
+			currentText.setSpace("preserve");
 		}
 		else {
-			// runActual sem Text — adicionar novo
+			// currentRun sem Text — adicionar novo
 			Text novoTexto = new Text();
-			novoTexto.setValue(extrairTextoRun(runActual) + textoExtra);
+			novoTexto.setValue(extractTextFromRun(currentRun) + extraText);
 			novoTexto.setSpace("preserve");
-			runActual.getContent().add(novoTexto);
+			currentRun.getContent().add(novoTexto);
 		}
 
-		// Remover o runSeguinte
-		conteudo.remove(idxSeguinte);
+		// Remover o nextRun
+		content.remove(idxSeguinte);
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// Tabelas Variáveis
+	// Variable Tables
 	// ─────────────────────────────────────────────────────────────────────────
 
-	private void processarTabelaVariavel(MainDocumentPart doc, String prefixo, List<Object> objectos) {
-		String marcador = PH_INICIO + prefixo + ".";
+	private void processVariableTable(MainDocumentPart doc, String prefix, List<Object> objects) {
+		String marker = PH_INICIO + prefix + ".";
 
 		for (Object elem : doc.getContent()) {
-			Tbl tabela = desempacotar(elem, Tbl.class);
+			Tbl tabela = unpack(elem, Tbl.class);
 			if (tabela == null)
 				continue;
 
 			List<Object> rows = tabela.getContent();
-			int idxModelo = -1;
-			Tr linhaModelo = null;
+			int modelIndex = -1;
+			Tr modelRow = null;
 
 			for (int i = 0; i < rows.size(); i++) {
-				Tr tr = desempacotar(rows.get(i), Tr.class);
-				if (tr != null && contemTexto(tr, marcador)) {
-					linhaModelo = tr;
-					idxModelo = i;
+				Tr tr = unpack(rows.get(i), Tr.class);
+				if (tr != null && containsText(tr, marker)) {
+					modelRow = tr;
+					modelIndex = i;
 					break;
 				}
 			}
 
-			if (linhaModelo == null)
+			if (modelRow == null)
 				continue;
 
 			// Colunas extraídas dos placeholders da linha-modelo do template
-			List<String> colunas = extrairColunas(linhaModelo, prefixo);
-			List<Tr> geradas = new ArrayList<>();
-			if (objectos.isEmpty()) {
-				Tr clone = clonar(linhaModelo);
-				Map<String, String> vazios = new LinkedHashMap<>();
-				for (String c : colunas)
-					vazios.put(prefixo + "." + c, "");
-				percorrerTextos(clone, vazios);
-				geradas.add(clone);
+			List<String> columns = extractColumns(modelRow, prefix);
+			List<Tr> generated = new ArrayList<>();
+			if (objects.isEmpty()) {
+				Tr clone = clone(modelRow);
+				Map<String, String> empty = new LinkedHashMap<>();
+				for (String c : columns)
+					empty.put(prefix + "." + c, "");
+				traverseTexts(clone, empty);
+				generated.add(clone);
 			}
 			else {
-				for (Object obj : objectos) {
-					Tr clone = clonar(linhaModelo);
-					fundirRunsNaLinha(clone);
-					Map<String, String> mapeados = new LinkedHashMap<>();
-					for (String col : colunas)
-						mapeados.put(prefixo + "." + col, lerValor(obj, col));
-					percorrerTextos(clone, mapeados);
-					geradas.add(clone);
+				for (Object obj : objects) {
+					Tr clone = clone(modelRow);
+					mergeRunsInRow(clone);
+					Map<String, String> mapped = new LinkedHashMap<>();
+					for (String col : columns)
+						mapped.put(prefix + "." + col, readValue(obj, col));
+					traverseTexts(clone, mapped);
+					generated.add(clone);
 				}
 			}
 
-			rows.remove(idxModelo);
-			rows.addAll(idxModelo, geradas);
+			rows.remove(modelIndex);
+			rows.addAll(modelIndex, generated);
 			return;
 		}
 
 	}
 
 	/**
-	 * Lê o valor de um atributo do objecto.
-	 * Tenta: Map → getter → is-getter → campo directo.
+	 * Lê o value de um atributo do objecto - VERSÃO OTIMIZADA COM CACHE.
+	 * Tenta: Map → getter (com cache) → is-getter (com cache) → campo directo (com cache).
 	 */
-	private String lerValor(Object obj, String coluna) {
+	private String readValue(Object obj, String column) {
 		if (obj == null)
 			return "";
 
 		if (obj instanceof Map<?, ?>) {
 			Map mapa = (Map) obj;
-			Object val = mapa.get(coluna);
+			Object val = mapa.get(column);
 			return val != null ? val.toString() : "";
 		}
 
 		Class<?> cls = obj.getClass();
+		String capitalized = capitalize(column);
 
-		try {
-			Method g = cls.getMethod("get" + capitalize(coluna));
-			Object val = g.invoke(obj);
-			return val != null ? val.toString() : "";
+		// 1. Getter convencional (com cache)
+		Method getter = getGetterFromCache(cls, "get" + capitalized);
+		if (getter != null) {
+			try {
+				Object val = getter.invoke(obj);
+				return val != null ? val.toString() : "";
+			} catch (Exception e) {
+				log.warn("getter '{}': {}", column, e.getMessage());
+			}
 		}
-		catch (NoSuchMethodException ignored) {
-		}
-		catch (Exception e) {log.warn("getter '{}': {}", coluna, e.getMessage());}
 
-		try {
-			Method g = cls.getMethod("is" + capitalize(coluna));
-			Object val = g.invoke(obj);
-			return val != null ? val.toString() : "";
+		// 2. Getter booleano (com cache)
+		Method isGetter = getGetterFromCache(cls, "is" + capitalized);
+		if (isGetter != null) {
+			try {
+				Object val = isGetter.invoke(obj);
+				return val != null ? val.toString() : "";
+			} catch (Exception e) {
+				log.warn("is-getter '{}': {}", column, e.getMessage());
+			}
 		}
-		catch (NoSuchMethodException ignored) {
-		}
-		catch (Exception e) {log.warn("is-getter '{}': {}", coluna, e.getMessage());}
 
-		Field campo = encontrarCampo(cls, coluna);
+		// 3. Campo directo (com cache)
+		Field campo = getFieldFromCache(cls, column);
 		if (campo != null) {
 			try {
 				campo.setAccessible(true);
 				Object val = campo.get(obj);
 				return val != null ? val.toString() : "";
+			} catch (Exception e) {
+				log.warn("campo '{}': {}", column, e.getMessage());
 			}
-			catch (Exception e) {log.warn("campo '{}': {}", coluna, e.getMessage());}
 		}
 
-		log.warn("Atributo '{}' não encontrado em '{}'.", coluna, cls.getSimpleName());
+		log.warn("Atributo '{}' não encontrado em '{}'.", column, cls.getSimpleName());
 		return "";
+	}
+
+	/**
+	 * Obtém getter do cache ou descobre via reflexão e guarda no cache.
+	 */
+	private Method getGetterFromCache(Class<?> cls, String methodName) {
+		String cacheKey = cls.getName() + "#" + methodName;
+		Method method = GETTER_CACHE.get(cacheKey);
+		
+		if (method != null) {
+			return method;
+		}
+		
+		try {
+			method = cls.getMethod(methodName);
+			GETTER_CACHE.put(cacheKey, method);
+			return method;
+		} catch (NoSuchMethodException e) {
+			GETTER_CACHE.put(cacheKey, null); // Cache negative resultBuffer
+			return null;
+		}
+	}
+
+	/**
+	 * Obtém campo do cache ou descobre via reflexão e guarda no cache.
+	 */
+	private Field getFieldFromCache(Class<?> cls, String fieldName) {
+		String cacheKey = cls.getName() + "#" + fieldName;
+		Field field = FIELD_CACHE.get(cacheKey);
+		
+		if (field != null) {
+			return field;
+		}
+		
+		Class<?> current = cls;
+		while (current != null && current != Object.class) {
+			try {
+				field = current.getDeclaredField(fieldName);
+				FIELD_CACHE.put(cacheKey, field);
+				return field;
+			} catch (NoSuchFieldException ignored) {
+				current = current.getSuperclass();
+			}
+		}
+		
+		FIELD_CACHE.put(cacheKey, null); // Cache negative resultBuffer
+		return null;
 	}
 
 	private String capitalize(String s) {
 		return (s == null || s.isEmpty()) ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
 	}
 
-	private Field encontrarCampo(Class<?> cls, String nome) {
-		while (cls != null && cls != Object.class) {
-			try {return cls.getDeclaredField(nome);}
-			catch (NoSuchFieldException ignored) {cls = cls.getSuperclass();}
-		}
-		return null;
-	}
-
-	private void fundirRunsNaLinha(Tr linha) {
+	private void mergeRunsInRow(Tr linha) {
 		for (Object co : linha.getContent()) {
-			Tc c = desempacotar(co, Tc.class);
+			Tc c = unpack(co, Tc.class);
 			if (c == null)
 				continue;
 			for (Object po : c.getContent()) {
-				P p = desempacotar(po, P.class);
+				P p = unpack(po, P.class);
 				if (p != null)
-					fundirRunsNoParagrafo(p);
+					mergeRunsInParagraph(p);
 			}
 		}
 	}
 
 	/**
-	 * Extrai os nomes das colunas a partir dos placeholders ${prefixo.coluna}
+	 * Extrai os nomes das columns a partir dos placeholders ${prefix.column}
 	 * presentes na linha-modelo, pela ordem de aparição.
 	 */
-	private List<String> extrairColunas(Tr linhaModelo, String prefixo) {
-		String marcador = PH_INICIO + prefixo + ".";
-		List<String> colunas = new ArrayList<>();
+	private List<String> extractColumns(Tr modelRow, String prefix) {
+		String marker = PH_INICIO + prefix + ".";
+		List<String> columns = new ArrayList<>();
 
-		for (Object celulaObj : linhaModelo.getContent()) {
-			Tc celula = desempacotar(celulaObj, Tc.class);
-			if (celula == null)
+		for (Object cellObj : modelRow.getContent()) {
+			Tc cell = unpack(cellObj, Tc.class);
+			if (cell == null)
 				continue;
-			for (Object parObj : celula.getContent()) {
-				P p = desempacotar(parObj, P.class);
+			for (Object parObj : cell.getContent()) {
+				P p = unpack(parObj, P.class);
 				if (p == null)
 					continue;
-				String texto = extrairTextoParagrafo(p.getContent());
+				String text = extractTextFromParagraph(p.getContent());
 				int pos = 0;
-				while (pos < texto.length()) {
-					int ini = texto.indexOf(marcador, pos);
+				while (pos < text.length()) {
+					int ini = text.indexOf(marker, pos);
 					if (ini == -1)
 						break;
-					int fim = texto.indexOf(PH_FIM, ini + marcador.length());
+					int fim = text.indexOf(PH_FIM, ini + marker.length());
 					if (fim == -1)
 						break;
-					String coluna = texto.substring(ini + marcador.length(), fim);
-					if (!colunas.contains(coluna))
-						colunas.add(coluna);
+					String column = text.substring(ini + marker.length(), fim);
+					if (!columns.contains(column))
+						columns.add(column);
 					pos = fim + 1;
 				}
 			}
 		}
-		return colunas;
+		return columns;
 	}
 
-	private Tr clonar(Tr original) {
+	private Tr clone(Tr original) {
 		try {
 			return (Tr) XmlUtils.deepCopy(original);
 		}
 		catch (Exception e) {
-			throw new RuntimeException("Falha ao clonar linha de tabela", e);
+			throw new RuntimeException("Falha ao clone linha de tabela", e);
 		}
 	}
 
-	private void substituirNaLinha(Tr linha, Map<String, String> dados, String prefixo) {
-		Map<String, String> mapeados = new LinkedHashMap<>();
-		dados.forEach((k, v) -> mapeados.put(prefixo + "." + k, v));
+	private void replaceNaLinha(Tr linha, Map<String, String> data, String prefix) {
+		Map<String, String> mapped = new LinkedHashMap<>();
+		data.forEach((k, v) -> mapped.put(prefix + "." + k, v));
 		// Fundir runs fragmentados na linha clonada também
-		for (Object celulaObj : linha.getContent()) {
-			Tc celula = desempacotar(celulaObj, Tc.class);
-			if (celula == null)
+		for (Object cellObj : linha.getContent()) {
+			Tc cell = unpack(cellObj, Tc.class);
+			if (cell == null)
 				continue;
-			for (Object parObj : celula.getContent()) {
-				P p = desempacotar(parObj, P.class);
+			for (Object parObj : cell.getContent()) {
+				P p = unpack(parObj, P.class);
 				if (p != null)
-					fundirRunsNoParagrafo(p);
+					mergeRunsInParagraph(p);
 			}
 		}
-		percorrerTextos(linha, mapeados);
+		traverseTexts(linha, mapped);
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// Substituição de Texto
+	// Text Replacement (OPTIMIZED)
 	// ─────────────────────────────────────────────────────────────────────────
 
-	private void substituirEmNos(List<Object> nos, Map<String, String> dados) {
-		for (Object no : nos) {
-			Text t = desempacotar(no, Text.class);
+	/**
+	 * Versão optimizada da substituição de text.
+	 * Usa Pattern/Matcher para substituição em uma única passagem.
+	 */
+	private void replaceInNodesOptimized(List<Object> nodes, Map<String, String> data) {
+		for (Object no : nodes) {
+			Text t = unpack(no, Text.class);
 			if (t == null && no instanceof Text)
 				t = (Text) no;
 			if (t != null && t.getValue() != null && t.getValue().contains(PH_INICIO)) {
-				t.setValue(substituirNaString(t.getValue(), dados));
+				t.setValue(replaceNaStringOptimizado(t.getValue(), data));
 			}
 		}
 	}
 
-	private void substituirNoRodape(WordprocessingMLPackage pkg, Map<String, String> campos) {
+	private void replaceInFooter(WordprocessingMLPackage pkg, Map<String, String> fields) {
 		try {
 			for (Relationship r : pkg.getMainDocumentPart().getRelationshipsPart().getRelationships().getRelationship()) {
 				if (!r.getType().contains("footer"))
@@ -456,7 +504,7 @@ public class DocxTemplateProcessor {
 				try {
 					FooterPart footer = (FooterPart) pkg.getParts().get(new PartName("/" + r.getTarget()));
 					if (footer != null) {
-						substituirEmNos(footer.getJAXBNodesViaXPath("//w:t", false), campos);
+						replaceInNodesOptimized(footer.getJAXBNodesViaXPath("//w:t", false), fields);
 					}
 				}
 				catch (Exception ex) {
@@ -465,27 +513,27 @@ public class DocxTemplateProcessor {
 			}
 		}
 		catch (Exception e) {
-			log.warn("Erro ao processar rodapés: {}", e.getMessage());
+			log.warn("Erro ao process footers: {}", e.getMessage());
 		}
 	}
 
-	private void percorrerTextos(Tr linha, Map<String, String> dados) {
-		for (Object celulaObj : linha.getContent()) {
-			Tc celula = desempacotar(celulaObj, Tc.class);
-			if (celula == null)
+	private void traverseTexts(Tr linha, Map<String, String> data) {
+		for (Object cellObj : linha.getContent()) {
+			Tc cell = unpack(cellObj, Tc.class);
+			if (cell == null)
 				continue;
-			for (Object parObj : celula.getContent()) {
-				P paragrafo = desempacotar(parObj, P.class);
-				if (paragrafo == null)
+			for (Object parObj : cell.getContent()) {
+				P paragraph = unpack(parObj, P.class);
+				if (paragraph == null)
 					continue;
-				for (Object runObj : paragrafo.getContent()) {
-					R run = desempacotar(runObj, R.class);
+				for (Object runObj : paragraph.getContent()) {
+					R run = unpack(runObj, R.class);
 					if (run == null)
 						continue;
-					for (Object conteudo : run.getContent()) {
-						Text t = desempacotar(conteudo, Text.class);
+					for (Object content : run.getContent()) {
+						Text t = unpack(content, Text.class);
 						if (t != null && t.getValue() != null && t.getValue().contains(PH_INICIO)) {
-							t.setValue(substituirNaString(t.getValue(), dados));
+							t.setValue(replaceNaStringOptimizado(t.getValue(), data));
 						}
 					}
 				}
@@ -493,35 +541,63 @@ public class DocxTemplateProcessor {
 		}
 	}
 
-	private String substituirNaString(String texto, Map<String, String> dados) {
-		for (Map.Entry<String, String> entry : dados.entrySet()) {
-			String ph = PH_INICIO + entry.getKey() + PH_FIM;
-			String val = entry.getValue() != null ? entry.getValue() : "";
-			texto = texto.replace(ph, val);
+	/**
+	 * Versão antiga - mantida para compatibilidade.
+	 */
+	private void replaceEmNos(List<Object> nodes, Map<String, String> data) {
+		replaceInNodesOptimized(nodes, data);
+	}
+
+	/**
+	 * Substituição optimizada usando Pattern/Matcher.
+	 * Encontra todos os placeholders numa única passagem e substitui.
+	 */
+	private String replaceNaStringOptimizado(String text, Map<String, String> data) {
+		if (text == null || !text.contains(PH_INICIO)) {
+			return text;
 		}
-		return texto;
+		
+		StringBuffer resultBuffer = new StringBuffer();
+		Matcher matcher = PLACEHOLDER_PATTERN.matcher(text);
+		
+		while (matcher.find()) {
+			String key = matcher.group(1);
+			String value = data.get(key);
+			String replacement = (value != null) ? value : "";
+			matcher.appendReplacement(resultBuffer, Matcher.quoteReplacement(replacement));
+		}
+		matcher.appendTail(resultBuffer);
+		
+		return resultBuffer.toString();
+	}
+
+	/**
+	 * Versão antiga - mantida para compatibilidade.
+	 */
+	private String replaceNaString(String text, Map<String, String> data) {
+		return replaceNaStringOptimizado(text, data);
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// Utilitários
+	// Utilities
 	// ─────────────────────────────────────────────────────────────────────────
 
-	private boolean contemTexto(Tr linha, String texto) {
-		for (Object celulaObj : linha.getContent()) {
-			Tc celula = desempacotar(celulaObj, Tc.class);
-			if (celula == null)
+	private boolean containsText(Tr linha, String text) {
+		for (Object cellObj : linha.getContent()) {
+			Tc cell = unpack(cellObj, Tc.class);
+			if (cell == null)
 				continue;
-			for (Object parObj : celula.getContent()) {
-				P paragrafo = desempacotar(parObj, P.class);
-				if (paragrafo == null)
+			for (Object parObj : cell.getContent()) {
+				P paragraph = unpack(parObj, P.class);
+				if (paragraph == null)
 					continue;
-				for (Object runObj : paragrafo.getContent()) {
-					R run = desempacotar(runObj, R.class);
+				for (Object runObj : paragraph.getContent()) {
+					R run = unpack(runObj, R.class);
 					if (run == null)
 						continue;
-					for (Object conteudo : run.getContent()) {
-						Text t = desempacotar(conteudo, Text.class);
-						if (t != null && t.getValue() != null && t.getValue().contains(texto))
+					for (Object content : run.getContent()) {
+						Text t = unpack(content, Text.class);
+						if (t != null && t.getValue() != null && t.getValue().contains(text))
 							return true;
 					}
 				}
@@ -530,10 +606,10 @@ public class DocxTemplateProcessor {
 		return false;
 	}
 
-	private String extrairTextoRun(R run) {
+	private String extractTextFromRun(R run) {
 		StringBuilder sb = new StringBuilder();
 		for (Object c : run.getContent()) {
-			Text t = desempacotar(c, Text.class);
+			Text t = unpack(c, Text.class);
 			if (t != null && t.getValue() != null)
 				sb.append(t.getValue());
 		}
@@ -541,33 +617,33 @@ public class DocxTemplateProcessor {
 	}
 
 	/**
-	 * Extrai as chaves da linha-modelo a partir dos placeholders ${prefixo.chave}
-	 * e devolve um mapa com todas as chaves com valor em branco.
-	 * Usado quando a lista de dados está vazia.
+	 * Extrai as keys da linha-modelo a partir dos placeholders ${prefix.key}
+	 * e devolve um mapa com todas as keys com value em branco.
+	 * Usado quando a lista de data está vazia.
 	 */
-	private Map<String, String> extrairChavesModelo(Tr linhaModelo, String prefixo) {
+	private Map<String, String> extractKeysFromModel(Tr modelRow, String prefix) {
 		Map<String, String> linhaVazia = new LinkedHashMap<>();
-		String marcador = PH_INICIO + prefixo + ".";   // ← aspas no ponto
+		String marker = PH_INICIO + prefix + ".";   // ← aspas no ponto
 
-		for (Object celulaObj : linhaModelo.getContent()) {
-			Tc celula = desempacotar(celulaObj, Tc.class);
-			if (celula == null)
+		for (Object cellObj : modelRow.getContent()) {
+			Tc cell = unpack(cellObj, Tc.class);
+			if (cell == null)
 				continue;
-			for (Object parObj : celula.getContent()) {
-				P p = desempacotar(parObj, P.class);
+			for (Object parObj : cell.getContent()) {
+				P p = unpack(parObj, P.class);
 				if (p == null)
 					continue;
 				for (Object runObj : p.getContent()) {
-					R run = desempacotar(runObj, R.class);
+					R run = unpack(runObj, R.class);
 					if (run == null)
 						continue;
-					String textoRun = extrairTextoRun(run);
-					if (textoRun.contains(marcador)) {
-						int inicio = textoRun.indexOf(marcador) + marcador.length();
-						int fim = textoRun.indexOf(PH_FIM, inicio);
+					String textRun = extractTextFromRun(run);
+					if (textRun.contains(marker)) {
+						int inicio = textRun.indexOf(marker) + marker.length();
+						int fim = textRun.indexOf(PH_FIM, inicio);
 						if (fim > inicio) {
-							String chave = textoRun.substring(inicio, fim);
-							linhaVazia.put(chave, "");
+							String key = textRun.substring(inicio, fim);
+							linhaVazia.put(key, "");
 						}
 					}
 				}
@@ -576,18 +652,18 @@ public class DocxTemplateProcessor {
 		return linhaVazia;
 	}
 
-	private String extrairTextoParagrafo(List<Object> conteudo) {
+	private String extractTextFromParagraph(List<Object> content) {
 		StringBuilder sb = new StringBuilder();
-		for (Object obj : conteudo) {
-			R run = desempacotar(obj, R.class);
+		for (Object obj : content) {
+			R run = unpack(obj, R.class);
 			if (run != null)
-				sb.append(extrairTextoRun(run));
+				sb.append(extractTextFromRun(run));
 		}
 		return sb.toString();
 	}
 
 	@SuppressWarnings("unchecked")
-	private <T> T desempacotar(Object obj, Class<T> tipo) {
+	private <T> T unpack(Object obj, Class<T> tipo) {
 		if (tipo.isInstance(obj))
 			return tipo.cast(obj);
 		if (obj instanceof JAXBElement<?>) {

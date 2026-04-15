@@ -32,6 +32,13 @@
             <version>${docx.version}</version>
         </dependency>
 
+        <!-- Commons IO - required for docx4j -->
+        <dependency>
+            <groupId>commons-io</groupId>
+            <artifactId>commons-io</artifactId>
+            <version>2.15.1</version>
+        </dependency>
+
         <!-- ── Logging ───────────────────────────────────────────────────── -->
         <dependency>
             <groupId>org.slf4j</groupId>
@@ -55,6 +62,13 @@
             <scope>test</scope>
         </dependency>
 
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <version>1.10.0</version>
+            <scope>test</scope>
+        </dependency>
+
         <!-- Necessário para docx4j 8.3.15 — resolução de fontes -->
         <dependency>
             <groupId>org.apache.xmlgraphics</groupId>
@@ -65,6 +79,18 @@
 
     <build>
         <plugins>
+            <!-- Configuração dos testes com JUnit 5 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.1.2</version>
+                <configuration>
+                    <includes>
+                        <include>**/*Test.java</include>
+                    </includes>
+                </configuration>
+            </plugin>
+            
             <!-- Empacota todas as dependências num único JAR executável -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
