@@ -1,5 +1,7 @@
 package mz.co.bni.document.engine;
 
+import javax.xml.bind.JAXBElement;
+import org.apache.commons.lang3.StringUtils;
 import org.docx4j.dml.CTBlip;
 import org.docx4j.dml.picture.Pic;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
@@ -14,45 +16,16 @@ import org.docx4j.wml.Tc;
 import org.docx4j.wml.Tr;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
-
-import jakarta.xml.bind.JAXBElement;
 
 import java.util.List;
 import java.util.Map;
 
-/**
- * Substitui imagens placeholder no DOCX pelas imagens reais.
- *
- * O template contém imagens com altText específico:
- *   - "IMAGE_LOGO_BANCO"    → logótipo do banco
- *   - "IMAGE_ASSINATURA_1"  → primeira assinatura
- *   - "IMAGE_ASSINATURA_2"  → segunda assinatura
- *
- * O Java passa um mapa { altText → bytes da imagem PNG/JPG }
- * e este motor localiza cada placeholder e substitui o conteúdo binário.
- *
- * Uso:
- *   Map<String, byte[]> imagens = new HashMap<>();
- *   imagens.put("IMAGE_LOGO_BANCO",   Files.readAllBytes(Paths.get("logo.png")));
- *   imagens.put("IMAGE_ASSINATURA_1", Files.readAllBytes(Paths.get("assin1.png")));
- *   imagens.put("IMAGE_ASSINATURA_2", Files.readAllBytes(Paths.get("assin2.png")));
- *   ImageReplacer.substituir(pkg, imagens);
- */
 public class ImageReplacer {
 
 	private static final Logger log = LoggerFactory.getLogger(ImageReplacer.class);
 
 	private ImageReplacer() {}
 
-	/**
-	 * Percorre todos os drawings do documento, localiza os que têm o altText
-	 * correspondente a uma chave do mapa e substitui a imagem binária.
-	 *
-	 * @param pkg     pacote DOCX já carregado
-	 * @param imagens mapa { "IMAGE_LOGO_BANCO" → bytes PNG/JPG }
-	 */
 	public static void substituir(WordprocessingMLPackage pkg, Map<String, byte[]> imagens) throws Exception {
 
 		if (imagens == null || imagens.isEmpty())
@@ -93,17 +66,14 @@ public class ImageReplacer {
 		}
 	}
 
-
 	private static void percorrerElemento(Object elem, WordprocessingMLPackage pkg, Map<String, byte[]> imagens) throws Exception {
 
-		// Parágrafo
 		P paragrafo = desempacotar(elem, P.class);
 		if (paragrafo != null) {
 			percorrerParagrafo(paragrafo, pkg, imagens);
 			return;
 		}
 
-		// Tabela → percorrer linhas → células → parágrafos
 		Tbl tabela = desempacotar(elem, Tbl.class);
 		if (tabela != null) {
 			for (Object rowObj : tabela.getContent()) {
@@ -124,15 +94,8 @@ public class ImageReplacer {
 		}
 	}
 
-
-
-	/**
-	 * Extrai o altText (name/description) de um drawing inline ou anchor.
-	 */
 	private static String extrairAltText(Object drawingItem) {
 		try {
-			// Usar reflexão para aceder ao docPr (que contém o altText)
-			// tanto em Inline como em Anchor
 			java.lang.reflect.Method getDocPr = drawingItem.getClass().getMethod("getDocPr");
 			Object docPr = getDocPr.invoke(drawingItem);
 			if (docPr == null)
@@ -140,40 +103,39 @@ public class ImageReplacer {
 
 			java.lang.reflect.Method getDescr = docPr.getClass().getMethod("getDescr");
 			Object descr = getDescr.invoke(docPr);
-			if (descr instanceof String s && !s.isBlank())
-				return s;
+			if (descr instanceof String) {
+				String s = (String) descr;
+				if (StringUtils.isNotBlank(s))
+					return s;
+			}
 
 			java.lang.reflect.Method getName = docPr.getClass().getMethod("getName");
 			Object name = getName.invoke(docPr);
-			if (name instanceof String s && !s.isBlank())
-				return s;
+			if (name instanceof String) {
+				String s = (String) name;
+				if (StringUtils.isNotBlank(s))
+					return s;
+			}
 
-		}
-		catch (Exception e) {
+		} catch (Exception e) {
 			// Drawing sem docPr — ignorar
 		}
 		return null;
 	}
 
-	/**
-	 * Substitui o conteúdo binário da imagem mantendo as dimensões do placeholder.
-	 */
 	private static void substituirImagem(WordprocessingMLPackage pkg, Object drawingItem, byte[] novaImagemBytes) throws Exception {
 
-		// Extrair o blip (referência à imagem) via reflexão
 		String embedId = extrairEmbedId(drawingItem);
 		if (embedId == null) {
 			log.warn("Não foi possível extrair embedId do drawing.");
 			return;
 		}
 
-		// Adicionar a nova imagem ao pacote e obter o novo ID de relação
 		BinaryPartAbstractImage imagePart = BinaryPartAbstractImage.createImagePart(pkg, novaImagemBytes);
 
 		Relationship novaRelacao = imagePart.getSourceRelationships().get(0);
 		String novoEmbedId = novaRelacao.getId();
 
-		// Actualizar o blip com o novo ID
 		actualizarBlip(drawingItem, embedId, novoEmbedId);
 
 		log.debug("Imagem substituída: {} → {}", embedId, novoEmbedId);
@@ -181,7 +143,6 @@ public class ImageReplacer {
 
 	private static String extrairEmbedId(Object drawingItem) {
 		try {
-			// Navegar: drawing → graphic → graphicData → pic → blipFill → blip
 			java.lang.reflect.Method getGraphic = drawingItem.getClass().getMethod("getGraphic");
 			Object graphic = getGraphic.invoke(drawingItem);
 
@@ -191,23 +152,24 @@ public class ImageReplacer {
 			java.lang.reflect.Method getPic = graphicData.getClass().getMethod("getPic");
 			Object pic = getPic.invoke(graphicData);
 			if (pic == null) {
-				// Tentar via lista de any
 				java.lang.reflect.Method getAny = graphicData.getClass().getMethod("getAny");
 				List<?> any = (List<?>) getAny.invoke(graphicData);
 				for (Object item : any) {
-					if (item instanceof Pic p) {
-						return p.getBlipFill().getBlip().getEmbed();
+					if (item instanceof Pic) {
+						return ((Pic) item).getBlipFill().getBlip().getEmbed();
 					}
-					if (item instanceof JAXBElement<?> jaxb && jaxb.getValue() instanceof Pic p) {
-						return p.getBlipFill().getBlip().getEmbed();
+					if (item instanceof JAXBElement) {
+						JAXBElement<?> jaxb = (JAXBElement<?>) item;
+						if (jaxb.getValue() instanceof Pic) {
+							return ((Pic) jaxb.getValue()).getBlipFill().getBlip().getEmbed();
+						}
 					}
 				}
 				return null;
 			}
 			return ((Pic) pic).getBlipFill().getBlip().getEmbed();
 
-		}
-		catch (Exception e) {
+		} catch (Exception e) {
 			log.warn("Erro ao extrair embedId: {}", e.getMessage());
 			return null;
 		}
@@ -225,10 +187,14 @@ public class ImageReplacer {
 
 			for (Object item : any) {
 				Pic pic = null;
-				if (item instanceof Pic p)
-					pic = p;
-				else if (item instanceof JAXBElement<?> jaxb && jaxb.getValue() instanceof Pic p)
-					pic = p;
+				if (item instanceof Pic) {
+					pic = (Pic) item;
+				} else if (item instanceof JAXBElement) {
+					JAXBElement<?> jaxb = (JAXBElement<?>) item;
+					if (jaxb.getValue() instanceof Pic) {
+						pic = (Pic) jaxb.getValue();
+					}
+				}
 
 				if (pic != null) {
 					CTBlip blip = pic.getBlipFill().getBlip();
@@ -237,8 +203,7 @@ public class ImageReplacer {
 					}
 				}
 			}
-		}
-		catch (Exception e) {
+		} catch (Exception e) {
 			log.warn("Erro ao actualizar blip: {}", e.getMessage());
 		}
 	}
@@ -247,8 +212,11 @@ public class ImageReplacer {
 	private static <T> T desempacotar(Object obj, Class<T> tipo) {
 		if (tipo.isInstance(obj))
 			return tipo.cast(obj);
-		if (obj instanceof JAXBElement<?> jaxb && tipo.isInstance(jaxb.getValue()))
-			return tipo.cast(jaxb.getValue());
+		if (obj instanceof JAXBElement) {
+			JAXBElement<?> jaxb = (JAXBElement<?>) obj;
+			if (tipo.isInstance(jaxb.getValue()))
+				return tipo.cast(jaxb.getValue());
+		}
 		return null;
 	}
 }
